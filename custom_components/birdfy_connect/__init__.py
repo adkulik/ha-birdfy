@@ -7,10 +7,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import BirdfyApi
-from .const import CONF_PASSWORD_HASH, CONF_UDID
+from .const import CONF_PASSWORD_HASH, CONF_UDID, DOMAIN
 from .coordinator import BirdfyConfigEntry, BirdfyCoordinator
+from .views import BirdfyVideoView
 
-PLATFORMS: list[Platform] = [Platform.CAMERA, Platform.EVENT, Platform.IMAGE, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.CAMERA,
+    Platform.EVENT,
+    Platform.IMAGE,
+    Platform.SENSOR,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> bool:
@@ -25,6 +32,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> bo
     await coordinator.async_load_species_names()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+
+    if not hass.data.get(f"{DOMAIN}_views"):
+        hass.http.register_view(BirdfyVideoView())
+        hass.data[f"{DOMAIN}_views"] = True
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))

@@ -67,6 +67,18 @@
       "motion_events_today": {
         "name": "Motion events today",
         "unit_of_measurement": "events"
+      },
+      "battery": {
+        "name": "Battery"
+      },
+      "battery_voltage": {
+        "name": "Battery voltage"
+      },
+      "battery_temperature": {
+        "name": "Battery temperature"
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi signal"
       }
     },
     "image": {
@@ -80,6 +92,17 @@
       },
       "live_secondary": {
         "name": "Live view (second lens)"
+      }
+    },
+    "binary_sensor": {
+      "charging": {
+        "name": "Charging"
+      },
+      "low_battery": {
+        "name": "Low battery"
+      },
+      "cloud_connection": {
+        "name": "Cloud connection"
       }
     }
   }

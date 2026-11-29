@@ -11,13 +11,25 @@ from homeassistant.util import dt as dt_util
 
 from .api import BirdfyEvent
 from .species import translate
-from .const import EVENT_TYPE_VISIT
+from .const import DOMAIN, EVENT_TYPE_VISIT
 from .coordinator import BirdfyConfigEntry
 from .entity import BirdfyEntity
 
 
-def visit_attributes(event: BirdfyEvent, language: str = "en") -> dict[str, Any]:
-    return {
+def video_media_id(serial: str, event: BirdfyEvent) -> str:
+    """Media source ID that plays the visit's video clip."""
+    return f"media-source://{DOMAIN}/{serial}/{event.alarm_id}"
+
+
+def video_path(serial: str, event: BirdfyEvent) -> str:
+    """Authenticated Home Assistant URL that redirects to the visit's video clip."""
+    return f"/api/{DOMAIN}/video/{serial}/{event.alarm_id}"
+
+
+def visit_attributes(
+    event: BirdfyEvent, language: str = "en", serial: str | None = None
+) -> dict[str, Any]:
+    attrs: dict[str, Any] = {
         "species": translate(event.primary_species, language),
         "species_en": event.primary_species,
         "species_list": [translate(n, language) for n in event.species],
@@ -27,6 +39,10 @@ def visit_attributes(event: BirdfyEvent, language: str = "en") -> dict[str, Any]
         "visit_time": dt_util.utc_from_timestamp(event.timestamp).isoformat(),
         "event_id": event.alarm_id,
     }
+    if serial:
+        attrs["video"] = video_media_id(serial, event)
+        attrs["video_url"] = video_path(serial, event)
+    return attrs
 
 
 async def async_setup_entry(
@@ -50,6 +66,6 @@ class BirdfyVisitEvent(BirdfyEntity, EventEntity):
     def _handle_coordinator_update(self) -> None:
         for event in self.state_data.new_visits:
             self._trigger_event(
-                EVENT_TYPE_VISIT, visit_attributes(event, self.coordinator.language)
+                EVENT_TYPE_VISIT, visit_attributes(event, self.coordinator.language, self._serial)
             )
         super()._handle_coordinator_update()

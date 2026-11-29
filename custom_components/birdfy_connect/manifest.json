@@ -9,10 +9,14 @@
     "@adkulik"
   ],
   "config_flow": true,
+  "dependencies": [
+    "http",
+    "media_source"
+  ],
   "documentation": "https://github.com/adkulik/ha-birdfy",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/adkulik/ha-birdfy/issues",
   "requirements": [],
-  "version": "0.7.1"
+  "version": "0.8.0"
 }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .species import available_languages, load_language, resolve_language, translate
-from .api import BirdfyApi, BirdfyAuthError, BirdfyDevice, BirdfyError, BirdfyEvent
+from .api import BirdfyApi, BirdfyAuthError, BirdfyDevice, BirdfyError, BirdfyEvent, BirdfyStatus
 from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SPECIES_LANGUAGE,
@@ -21,6 +21,7 @@ from .const import (
     DEVICE_REFRESH_INTERVAL,
     DOMAIN,
     EVENT_FETCH_LIMIT,
+    STATUS_REFRESH_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ class BirdfyDeviceState:
     photo: bytes | None = None
     photo_event: BirdfyEvent | None = None
     photo_attempts: dict[str, int] = field(default_factory=dict)
+    status: BirdfyStatus | None = None
+    status_fetched_at: datetime | None = None
 
     @property
     def visits_today(self) -> int:
@@ -52,6 +55,13 @@ class BirdfyDeviceState:
     @property
     def motion_events_today(self) -> int:
         return len(self.today_motion_ids)
+
+    def find_event(self, alarm_id: str) -> BirdfyEvent | None:
+        """A recent event (from the last poll or today's visits) by its ID."""
+        for event in self.recent_events:
+            if event.alarm_id == alarm_id:
+                return event
+        return self.today_visits.get(alarm_id)
 
     def species_today(self, language: str = "en") -> dict[str, int]:
         """Visits per species today.
@@ -161,6 +171,8 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
             state.last_visit = visits[0]
             await self._async_update_photo(state, visits[0])
 
+        await self._async_update_status(state)
+
         if state.new_visits:
             _LOGGER.debug(
                 "%s: %d new visit(s), latest %s",
@@ -187,3 +199,18 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         if photo:
             state.photo = photo
             state.photo_event = visit
+
+    async def _async_update_status(self, state: BirdfyDeviceState) -> None:
+        """Refresh the battery/Wi-Fi status now and then; failures keep the last value."""
+        if not state.device.has_status:
+            return
+        now = dt_util.utcnow()
+        if state.status_fetched_at and now - state.status_fetched_at < STATUS_REFRESH_INTERVAL:
+            return
+        state.status_fetched_at = now
+        try:
+            state.status = await self.api.async_get_status(state.device)
+        except BirdfyAuthError:
+            raise
+        except BirdfyError as err:
+            _LOGGER.debug("%s: could not read the camera status: %s", state.device.name, err)

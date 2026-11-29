@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import json
 from typing import Any
 
@@ -70,6 +72,10 @@ async def async_get_config_entry_diagnostics(
                 "visits_today": state.visits_today,
                 "motion_events_today": state.motion_events_today,
                 "has_photo": state.photo is not None,
+                "status": asdict(state.status) if state.status else None,
+                "status_fetched_at": (
+                    state.status_fetched_at.isoformat() if state.status_fetched_at else None
+                ),
                 "species_today": state.species_today(),
                 "last_visit_species": last.species if last else None,
                 "recent_status_counts": status_counts,

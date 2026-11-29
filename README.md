@@ -8,7 +8,7 @@ A Home Assistant integration for **Birdfy** bird feeder cameras (made by Netvue)
 It brings **bird visits** into Home Assistant: which species visited, when, a
 photo, a daily count, and a **live view** of the camera.
 
-> **Status: early test version (0.7), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
+> **Status: early test version (0.8), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
 > integration uses what the community has reverse-engineered. It has not yet been
 > confirmed on every Birdfy model.
 
@@ -18,7 +18,7 @@ For each camera on the account:
 
 | Entity | What it shows |
 |---|---|
-| `event.<camera>_bird_visit` | Fires on every new bird visit. Attributes: `species` (main species), `species_en` (English name), `species_list`, `bird_count`, `confidence`, `candidates` (other possible species), `visit_time`, `event_id`. Use it as an automation trigger. |
+| `event.<camera>_bird_visit` | Fires on every new bird visit. Attributes: `species` (main species), `species_en` (English name), `species_list`, `bird_count`, `confidence`, `candidates` (other possible species), `visit_time`, `event_id`, `video` / `video_url` (the visit's clip, see [Visit videos](#visit-videos)). Use it as an automation trigger. |
 | `sensor.<camera>_last_visitor` | Species of the last visit (same attributes as the event) |
 | `sensor.<camera>_last_visit` | Time of the last visit |
 | `sensor.<camera>_visits_today` | Bird visits today, with a per-species breakdown in the `species` attribute (resets at midnight) |
@@ -26,6 +26,13 @@ For each camera on the account:
 | `image.<camera>_last_visit_photo` | Photo of the last bird visit |
 | `camera.<camera>_live_view` | Live view (main lens). Its still image is the last visit photo |
 | `camera.<camera>_live_view_second_lens` | Live view of the second lens (dual-lens models) |
+| `sensor.<camera>_battery` | Battery level (%) |
+| `binary_sensor.<camera>_charging` | On while the battery is charging (e.g. from the solar panel) |
+| `binary_sensor.<camera>_low_battery` | On when the camera reports low battery |
+| `sensor.<camera>_battery_temperature` | Battery temperature (diagnostic) |
+| `sensor.<camera>_battery_voltage` | Battery voltage (diagnostic, disabled by default) |
+| `sensor.<camera>_wi_fi_signal` | Wi-Fi signal strength in dBm (diagnostic, disabled by default) |
+| `binary_sensor.<camera>_cloud_connection` | Whether the camera is connected to the Birdfy cloud (diagnostic) |
 
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
@@ -40,6 +47,27 @@ Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
 - The photo of the latest visit is downloaded once and kept in memory only;
   its temporary download link is not stored or logged.
 - Visits that happened before the integration started do not fire events.
+- The battery and Wi-Fi status come from the camera's status record in the
+  Birdfy cloud (on AWS IoT), read every 15 minutes. Reading it does not wake the
+  camera, so it does not drain the battery.
+- Birdfy serves its API under two domains (`nvts.co` and `netvue.co`). If one
+  stops resolving, the integration switches to the other automatically.
+
+## Visit videos
+
+Birdfy records a short clip of every visit. The integration does not download
+clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
+
+- **Media browser:** Media → **Birdfy** lists the recent visits of each camera
+  (up to 50); click one to play it.
+- **`video` attribute** (`media-source://…`): play it on a media player, e.g.
+  `media_player.play_media` with `media_content_id: "{{ state_attr('sensor.feeder_last_visitor', 'video') }}"`
+  and `media_content_type: video/mp4`.
+- **`video_url` attribute** (`/api/birdfy_connect/video/…`): a Home Assistant link
+  (login required) that redirects to the clip, handy for mobile notifications.
+
+Only visits from the last poll (the latest 100 motion events) and from today can
+be played.
 
 ## Species names
 
@@ -122,6 +150,21 @@ actions:
       message: "{{ state_attr('event.feeder_bird_visit', 'species') or 'A bird' }} is at the feeder"
       data:
         image: /api/image_proxy/image.feeder_last_visit_photo
+        # Long-press the notification to play the clip:
+        video: "{{ state_attr('event.feeder_bird_visit', 'video_url') }}"
+```
+
+Low battery reminder:
+
+```yaml
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.feeder_battery
+    below: 20
+actions:
+  - action: notify.mobile_app_iphone
+    data:
+      message: "The bird feeder camera battery is at {{ states('sensor.feeder_battery') }}%"
 ```
 
 ## Troubleshooting

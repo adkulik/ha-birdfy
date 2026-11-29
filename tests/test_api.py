@@ -35,7 +35,11 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
     async def download_link(request):
         body = await request.json()
         item = body["eventList"][0]
-        assert item["serialnumber"] == "S1" and item["dataGroup"] == ["pic"]
+        assert item["serialnumber"] == "S1"
+        if item["dataGroup"] == ["video"]:
+            return web.json_response({"eventList": [{"alarmId": item["alarmId"],
+                "videoFileList": ["https://blob/clip.mp4?sig=x"]}]})
+        assert item["dataGroup"] == ["pic"]
         assert item["pictureList"] == ["b:k/1.jpeg", "b:k/2.jpeg"]
         assert item["recordDir"] == "b:rec/"
         return web.json_response({"eventList": [{"alarmId": item["alarmId"],
@@ -44,7 +48,28 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
     async def img(request):
         return web.Response(body=b"JPEG")
 
+    async def sts(request):
+        assert request.query["groupId"] == "G1" and request.headers["x-nvs-signature"]
+        state["sts"] = state.get("sts", 0) + 1
+        return web.json_response({"accessKeyId": "AKID", "secretAccessKey": "SECRET",
+                                  "sessionToken": "STOK", "expireTime": 3600})
+
+    async def shadow(request):
+        assert request.match_info["thing"] == "S1"
+        assert request.headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKID/")
+        assert "/eu-central-1/iotdata/aws4_request" in request.headers["Authorization"]
+        assert request.headers["x-amz-security-token"] == "STOK"
+        return web.json_response({"state": {"reported": {
+            "connected": True,
+            "battery": {"voltage": 40933, "capCur": 6410, "capMax": 7039, "charging": True,
+                        "lowpower": False, "temperature": 10},
+            "netStatus": {"wifiSsid": "x", "wifiSignalStrength": -67},
+            "localKey": "must-not-leak",
+        }}})
+
     app = web.Application()
+    app.router.add_get("/v1/sts/client", sts)
+    app.router.add_get("/things/{thing}/shadow", shadow)
     app.router.add_post("/login", login)
     app.router.add_get("/v1/devices/v3", devices)
     app.router.add_get("/devices/{sn}/events", events)
@@ -56,6 +81,8 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
     monkeypatch.setattr(api_mod, "DEFAULT_LOCAL_ENDPOINT", base)
     monkeypatch.setattr(api_mod, "CENTRAL_API", base)
     monkeypatch.setattr(BirdfyApi, "api_base", property(lambda self: base))
+    monkeypatch.setattr(api_mod, "IOT_SCHEME", "http")
+    state["host"] = f"{server.host}:{server.port}"
     return state
 
 
@@ -72,6 +99,19 @@ async def test_flow(fake, aiohttp_client_session=None):
         assert evs[1].timestamp == 1700000000
         assert fake["logins"] == 2  # re-login after 401
         assert await api.async_get_event_picture("S1", evs[1]) == b"JPEG"
+        assert await api.async_get_event_video_url("S1", evs[1]) == "https://blob/clip.mp4?sig=x"
+
+        from custom_components.birdfy_connect.api import BirdfyDevice
+        cam = BirdfyDevice.from_api({"serialNumber": "S1", "deviceName": "Feeder", "groupId": "G1",
+                                     "iotEndpoint": fake["host"], "iotRegion": "eu-central-1",
+                                     "onIot": True, "currentFirmware": "4937112357"})
+        assert cam.has_status and cam.firmware == "4937112357"
+        status = await api.async_get_status(cam)
+        assert status.battery == 91 and status.voltage == 4.09 and status.charging is True
+        assert status.low_power is False and status.battery_temperature == 10
+        assert status.wifi_signal == -67 and status.connected is True
+        await api.async_get_status(cam)
+        assert fake["sts"] == 1  # keys are reused until they near expiry
 
         bad = BirdfyApi(s, "a@b.hu", hash_password("nope"), "android-1")
         with pytest.raises(BirdfyAuthError):
@@ -91,3 +131,62 @@ def test_generic_bird_label_dropped_next_to_species():
 
     assert make("Great Tit", "Bird", "Great Tit").species == ["Great Tit"]
     assert make("Bird", "Bird").species == ["Bird"]  # nothing better to show
+
+
+def test_sigv4_matches_botocore():
+    botocore = pytest.importorskip("botocore")
+    from datetime import datetime, timezone
+    from unittest.mock import patch as _patch
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+    from custom_components.birdfy_connect.api import _sigv4_headers
+
+    url = "https://abc-ats.iot.eu-central-1.amazonaws.com/things/9371/shadow"
+    req = AWSRequest(method="GET", url=url)
+    SigV4Auth(Credentials("AKID", "SECRET", "STOK"), "iotdata", "eu-central-1").add_auth(req)
+    when = datetime.strptime(req.headers["X-Amz-Date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    mine = _sigv4_headers("GET", url, "eu-central-1", "AKID", "SECRET", "STOK", now=when)
+    assert mine["Authorization"] == req.headers["Authorization"]
+
+
+def test_swap_domain():
+    from custom_components.birdfy_connect.api import _swap_domain
+    assert _swap_domain("https://eu-central-1-api2.nvts.co/x?y=1") == "https://eu-central-1-api2.netvue.co/x?y=1"
+    assert _swap_domain("https://api2.netvue.co/x") == "https://api2.netvue.co/x"
+    assert _swap_domain("https://blob.core.windows.net/a") == "https://blob.core.windows.net/a"
+
+
+async def test_domain_fallback():
+    import aiohttp
+    from contextlib import asynccontextmanager
+
+    calls = []
+
+    class Resp:
+        status = 200
+        async def json(self, content_type=None):
+            return {"ret": 0, "token": "T", "userID": 1, "devices": []}
+
+    class Session:
+        def _do(self, url):
+            calls.append(url)
+            if ".nvts.co" in url:
+                raise aiohttp.ServerDisconnectedError()
+            return Resp()
+
+        @asynccontextmanager
+        async def post(self, url, **kw):
+            yield self._do(url)
+
+        @asynccontextmanager
+        async def request(self, method, url, **kw):
+            yield self._do(url)
+
+    api = BirdfyApi(Session(), "a@b.hu", "h", "android-1")
+    assert await api.async_get_devices() == []
+    assert calls == [
+        "https://localweb.nvts.co/v1/users/login/v2",
+        "https://localweb.netvue.co/v1/users/login/v2",
+        "https://localweb.netvue.co/v1/devices/v3",
+    ]

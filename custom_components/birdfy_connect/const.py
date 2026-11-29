@@ -22,3 +22,6 @@ EVENT_FETCH_LIMIT: Final = 100
 EVENT_TYPE_VISIT: Final = "bird_visit"
 
 DEVICE_REFRESH_INTERVAL: Final = timedelta(hours=6)
+
+# The camera status (battery, Wi-Fi) changes slowly; read it this often.
+STATUS_REFRESH_INTERVAL: Final = timedelta(minutes=15)

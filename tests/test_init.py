@@ -3,6 +3,8 @@ from datetime import timedelta
 import asyncio
 import json
 import time
+
+import pytest
 from unittest.mock import AsyncMock, patch
 
 from homeassistant import config_entries
@@ -342,3 +344,63 @@ async def test_live_start_asks_relay_again():
             assert "AGORA_WEBRTC" in str(err)
         else:
             raise AssertionError("expected BirdfyLiveUnsupported")
+
+
+async def test_status_entities_media_and_video_view(hass, hass_client):
+    from homeassistant.setup import async_setup_component
+    from homeassistant.components import media_source
+    from custom_components.birdfy_connect.api import BirdfyStatus
+
+    assert await async_setup_component(hass, "media_source", {})
+    cam = BirdfyDevice(serial="SN9", name="Etető", raw={
+        "serialNumber": "SN9", "deviceName": "Etető", "groupId": "G1",
+        "iotEndpoint": "x-ats.iot.eu-central-1.amazonaws.com", "onIot": True})
+    status = BirdfyStatus(battery=91, charging=True, low_power=False, voltage=4.09,
+                          battery_temperature=10, wifi_signal=-67, connected=True)
+    events = [ev("v1", "Great Tit", 60)]
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch(events) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[cam])),
+        patch(f"{p}.async_get_status", AsyncMock(return_value=status)),
+        patch(f"{p}.async_get_event_video_url", AsyncMock(return_value="https://blob/v1.mp4?sig=1")),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+        CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for pt in patches:
+        pt.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        states = {s.entity_id: s for s in hass.states.async_all()}
+        battery = next(s for e, s in states.items() if e.startswith("sensor.") and e.endswith("_battery"))
+        assert battery.state == "91" and battery.attributes["device_class"] == "battery"
+        charging = next(s for e, s in states.items() if e.startswith("binary_sensor.") and e.endswith("_charging"))
+        assert charging.state == "on"
+        low = next(s for e, s in states.items() if e.endswith("_low_battery"))
+        assert low.state == "off"
+        temp = next(s for e, s in states.items() if e.endswith("_battery_temperature"))
+        assert temp.state == "10"
+
+        last = next(s for e, s in states.items() if e.endswith("_last_visitor"))
+        assert last.attributes["video"] == f"media-source://{DOMAIN}/SN9/v1"
+        assert last.attributes["video_url"] == f"/api/{DOMAIN}/video/SN9/v1"
+
+        root = await media_source.async_browse_media(hass, f"media-source://{DOMAIN}")
+        assert [c.title for c in root.children] == ["Etető"]
+        cam_dir = await media_source.async_browse_media(hass, f"media-source://{DOMAIN}/SN9")
+        assert len(cam_dir.children) == 1 and cam_dir.children[0].can_play
+        play = await media_source.async_resolve_media(hass, f"media-source://{DOMAIN}/SN9/v1", None)
+        assert play.url == "https://blob/v1.mp4?sig=1" and play.mime_type == "video/mp4"
+        with pytest.raises(media_source.Unresolvable):
+            await media_source.async_resolve_media(hass, f"media-source://{DOMAIN}/SN9/nope", None)
+
+        client = await hass_client()
+        resp = await client.get(f"/api/{DOMAIN}/video/SN9/v1", allow_redirects=False)
+        assert resp.status == 302 and resp.headers["Location"] == "https://blob/v1.mp4?sig=1"
+        resp = await client.get(f"/api/{DOMAIN}/video/SN9/nope", allow_redirects=False)
+        assert resp.status == 404
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for pt in patches:
+            pt.stop()

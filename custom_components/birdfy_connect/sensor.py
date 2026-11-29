@@ -1,4 +1,4 @@
-"""Sensors: last visitor, last visit time, visits today, motion events today."""
+"""Sensors: visits (last visitor, last visit, visits today) and camera status (battery, Wi-Fi)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,13 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorEntityDescription,
     SensorStateClass,
+)
+from homeassistant.const import (
+    PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+    UnitOfElectricPotential,
+    UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -28,6 +35,7 @@ class BirdfySensorDescription(SensorEntityDescription):
     value_fn: Callable[[BirdfyDeviceState, str], Any]
     attrs_fn: Callable[[BirdfyDeviceState, str], dict[str, Any] | None] = lambda s, lang: None
     daily: bool = False
+    status: bool = False  # needs the camera status (AWS IoT shadow)
 
 
 def _last_time(state: BirdfyDeviceState) -> datetime | None:
@@ -42,7 +50,9 @@ SENSORS: tuple[BirdfySensorDescription, ...] = (
         value_fn=lambda s, lang: (
             (translate(s.last_visit.primary_species, lang) or "unknown") if s.last_visit else None
         ),
-        attrs_fn=lambda s, lang: visit_attributes(s.last_visit, lang) if s.last_visit else None,
+        attrs_fn=lambda s, lang: (
+            visit_attributes(s.last_visit, lang, s.device.serial) if s.last_visit else None
+        ),
     ),
     BirdfySensorDescription(
         key="last_visit",
@@ -63,6 +73,44 @@ SENSORS: tuple[BirdfySensorDescription, ...] = (
         entity_registry_enabled_default=False,
         daily=True,
     ),
+    BirdfySensorDescription(
+        key="battery",
+        device_class=SensorDeviceClass.BATTERY,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s, lang: s.status.battery if s.status else None,
+        status=True,
+    ),
+    BirdfySensorDescription(
+        key="battery_voltage",
+        device_class=SensorDeviceClass.VOLTAGE,
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda s, lang: s.status.voltage if s.status else None,
+        status=True,
+    ),
+    BirdfySensorDescription(
+        key="battery_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s, lang: s.status.battery_temperature if s.status else None,
+        status=True,
+    ),
+    BirdfySensorDescription(
+        key="wifi_signal",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda s, lang: s.status.wifi_signal if s.status else None,
+        status=True,
+    ),
 )
 
 
@@ -74,8 +122,9 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     async_add_entities(
         BirdfySensor(coordinator, serial, description)
-        for serial in coordinator.states
+        for serial, state in coordinator.states.items()
         for description in SENSORS
+        if not description.status or state.device.has_status
     )
 
 
@@ -85,6 +134,12 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
     def __init__(self, coordinator, serial: str, description: BirdfySensorDescription) -> None:
         super().__init__(coordinator, serial, description.key)
         self.entity_description = description
+
+    @property
+    def available(self) -> bool:
+        if self.entity_description.status and self.state_data.status is None:
+            return False
+        return super().available
 
     @property
     def native_value(self) -> Any:

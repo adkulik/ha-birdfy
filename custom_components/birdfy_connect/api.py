@@ -1,7 +1,8 @@
 """Minimal client for the Birdfy (Netvue) cloud API.
 
-Only what is needed to read bird visit events is implemented: login, the
-device list, the event list and the event snapshot. There is no video code.
+Implemented: login, the device list, the event list, the event photo and
+video links, the camera status (battery, Wi-Fi) from its AWS IoT shadow, and
+live view through the Birdfy relay.
 
 Security notes:
 - The plain password is never stored. The Birdfy login only needs the MD5 hash
@@ -19,6 +20,9 @@ import logging
 import time
 from typing import Any
 
+from datetime import UTC, datetime
+from urllib.parse import quote, urlsplit, urlunsplit
+
 import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,6 +37,80 @@ PLAY_API = "https://api2.netvue.co"
 MEDIA_BACKEND = "fused-v1"
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+# Birdfy serves the same API under two domains. The integration uses nvts.co
+# (like the Birdfy apps); if a host there stops resolving, it switches to the
+# netvue.co twin for the rest of the session.
+PRIMARY_DOMAIN = ".nvts.co"
+FALLBACK_DOMAIN = ".netvue.co"
+
+# The AWS IoT shadow (camera status) is read with short-lived STS keys.
+IOT_SERVICE = "iotdata"
+IOT_SCHEME = "https"
+STS_REFRESH_MARGIN = 300  # seconds before expiry
+
+
+def _swap_domain(url: str) -> str:
+    """Return the netvue.co twin of an nvts.co URL (others unchanged)."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if not host.endswith(PRIMARY_DOMAIN):
+        return url
+    new_host = host[: -len(PRIMARY_DOMAIN)] + FALLBACK_DOMAIN
+    netloc = parts.netloc.replace(host, new_host, 1)
+    return urlunsplit(parts._replace(netloc=netloc))
+
+
+def _is_unreachable(err: Exception) -> bool:
+    """DNS or connection failure (not an HTTP error from a reachable host)."""
+    return isinstance(err, (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError))
+
+
+def _sigv4_headers(
+    method: str,
+    url: str,
+    region: str,
+    access_key: str,
+    secret_key: str,
+    session_token: str,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """AWS Signature V4 headers for a body-less request to AWS IoT data."""
+    parts = urlsplit(url)
+    host = parts.netloc
+    now = now or datetime.now(UTC)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    day = now.strftime("%Y%m%d")
+    canonical_headers = (
+        f"host:{host}\nx-amz-date:{amz_date}\nx-amz-security-token:{session_token}\n"
+    )
+    signed_headers = "host;x-amz-date;x-amz-security-token"
+    canonical = "\n".join(
+        [
+            method,
+            parts.path or "/",
+            parts.query,
+            canonical_headers,
+            signed_headers,
+            hashlib.sha256(b"").hexdigest(),
+        ]
+    )
+    scope = f"{day}/{region}/{IOT_SERVICE}/aws4_request"
+    to_sign = "\n".join(
+        ["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()]
+    )
+    key = ("AWS4" + secret_key).encode()
+    for msg in (day, region, IOT_SERVICE, "aws4_request"):
+        key = hmac.new(key, msg.encode(), hashlib.sha256).digest()
+    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return {
+        "x-amz-date": amz_date,
+        "x-amz-security-token": session_token,
+        "Authorization": (
+            f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
+            f"SignedHeaders={signed_headers}, Signature={signature}"
+        ),
+    }
 
 
 class BirdfyError(Exception):
@@ -86,6 +164,25 @@ class BirdfyDevice:
     firmware: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    @property
+    def group_id(self) -> str | None:
+        value = self.raw.get("groupId")
+        return str(value) if value not in (None, "") else None
+
+    @property
+    def iot_endpoint(self) -> str | None:
+        value = self.raw.get("iotEndpoint")
+        return str(value) if value else None
+
+    @property
+    def iot_region(self) -> str:
+        return str(self.raw.get("iotRegion") or self.raw.get("region") or DEFAULT_REGION)
+
+    @property
+    def has_status(self) -> bool:
+        """True when the camera reports its status (battery, Wi-Fi) over AWS IoT."""
+        return bool(self.raw.get("onIot", True) and self.iot_endpoint and self.group_id)
+
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> BirdfyDevice | None:
         serial = (
@@ -100,13 +197,65 @@ class BirdfyDevice:
             serial=str(serial),
             name=str(data.get("deviceName") or data.get("name") or "Birdfy"),
             model=data.get("model") or data.get("modelNo") or data.get("deviceModel"),
-            firmware=data.get("firmwareVersion") or data.get("fwVersion"),
+            firmware=(
+                data.get("firmwareVersion") or data.get("fwVersion") or data.get("currentFirmware")
+            ),
             raw=data,
         )
 
 
 # Labels Birdfy uses for a bird whose species it could not identify.
 GENERIC_LABELS: frozenset[str] = frozenset({"bird", "unknown bird", "unknown"})
+
+
+def _num(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+@dataclass
+class BirdfyStatus:
+    """Camera status from its AWS IoT shadow (state.reported)."""
+
+    battery: int | None = None  # percent
+    charging: bool | None = None
+    low_power: bool | None = None
+    voltage: float | None = None  # volts
+    battery_temperature: float | None = None  # degrees Celsius
+    wifi_signal: int | None = None  # dBm
+    connected: bool | None = None
+
+    @classmethod
+    def from_shadow(cls, shadow: dict[str, Any]) -> BirdfyStatus:
+        state = shadow.get("state") if isinstance(shadow, dict) else None
+        reported = state.get("reported") if isinstance(state, dict) else None
+        if not isinstance(reported, dict):
+            return cls()
+        battery = reported.get("battery") if isinstance(reported.get("battery"), dict) else {}
+        net = reported.get("netStatus") if isinstance(reported.get("netStatus"), dict) else {}
+
+        percent = None
+        cap_cur, cap_max = _num(battery.get("capCur")), _num(battery.get("capMax"))
+        if cap_cur is not None and cap_max:
+            percent = max(0, min(100, round(cap_cur / cap_max * 100)))
+        elif _num(battery.get("level")) is not None:
+            percent = int(battery["level"])
+
+        voltage = _num(battery.get("voltage"))
+        if voltage is not None:
+            # Reported in tenths of a millivolt (40933 -> 4.09 V).
+            voltage = round(voltage / 10000, 2) if voltage > 100 else voltage
+
+        rssi = _num(net.get("wifiSignalStrength"))
+        connected = reported.get("connected")
+        return cls(
+            battery=percent,
+            charging=battery.get("charging") if isinstance(battery.get("charging"), bool) else None,
+            low_power=battery.get("lowpower") if isinstance(battery.get("lowpower"), bool) else None,
+            voltage=voltage,
+            battery_temperature=_num(battery.get("temperature")),
+            wifi_signal=int(rssi) if rssi is not None else None,
+            connected=connected if isinstance(connected, bool) else None,
+        )
 
 
 @dataclass
@@ -123,7 +272,7 @@ class BirdfyEvent:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     details: dict[str, Any] = field(default_factory=dict, repr=False)
 
-    def download_request(self, serial: str) -> dict[str, Any]:
+    def download_request(self, serial: str, groups: tuple[str, ...] = ("pic",)) -> dict[str, Any]:
         """The eventList item the Birdfy web app sends to /event/downloadLink."""
         pictures = self.raw.get("pictureList") or ""
         if isinstance(pictures, str):
@@ -131,7 +280,7 @@ class BirdfyEvent:
         item: dict[str, Any] = {
             "serialnumber": serial,
             "alarmId": self.alarm_id,
-            "dataGroup": ["pic"],
+            "dataGroup": list(groups),
             "pic": self.raw.get("pic") or "",
             "pictureList": pictures,
             "type": self.raw.get("type", 50),
@@ -233,10 +382,28 @@ class BirdfyApi:
         self._userid: str | None = None
         self._region = DEFAULT_REGION
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
+        self._fallback = False
+        self._sts: dict[str, tuple[dict[str, str], float]] = {}
 
     @property
     def api_base(self) -> str:
         return f"https://{self._region}-api2.nvts.co"
+
+    def _url(self, url: str) -> str:
+        return _swap_domain(url) if self._fallback else url
+
+    def _switch_to_fallback(self, err: Exception, url: str) -> bool:
+        """Use the netvue.co twin from now on; True if that is worth a retry."""
+        if self._fallback or not _is_unreachable(err) or _swap_domain(url) == url:
+            return False
+        _LOGGER.warning(
+            "Birdfy host %s is unreachable (%s); switching to the %s domain",
+            urlsplit(url).hostname,
+            type(err).__name__,
+            FALLBACK_DOMAIN.lstrip("."),
+        )
+        self._fallback = True
+        return True
 
     @property
     def user_id(self) -> str | None:
@@ -257,14 +424,19 @@ class BirdfyApi:
             "x-nvs-ucid": UCID,
             "x-nvs-udid": self._udid,
         }
-        try:
-            async with self._session.post(
-                LOGIN_URL, json=payload, headers=headers, timeout=REQUEST_TIMEOUT
-            ) as resp:
-                status = resp.status
-                data = _unwrap(await resp.json(content_type=None))
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise BirdfyError(f"Login request failed: {type(err).__name__}") from err
+        for attempt in (1, 2):
+            url = self._url(LOGIN_URL)
+            try:
+                async with self._session.post(
+                    url, json=payload, headers=headers, timeout=REQUEST_TIMEOUT
+                ) as resp:
+                    status = resp.status
+                    data = _unwrap(await resp.json(content_type=None))
+                break
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                if attempt == 1 and self._switch_to_fallback(err, url):
+                    continue
+                raise BirdfyError(f"Login request failed: {type(err).__name__}") from err
 
         if not isinstance(data, dict):
             raise BirdfyError(f"Unexpected login response (HTTP {status})")
@@ -285,6 +457,7 @@ class BirdfyApi:
         self._userid = str(userid)
         self._region = str(data.get("region") or DEFAULT_REGION)
         self._local_endpoint = str(data.get("localEndpoint") or DEFAULT_LOCAL_ENDPOINT)
+        self._sts.clear()
         _LOGGER.debug("Birdfy login ok (region %s)", self._region)
 
     def _auth_headers(self) -> dict[str, str]:
@@ -312,17 +485,22 @@ class BirdfyApi:
         params: dict[str, Any] | None = None,
         json_body: Any = None,
     ) -> Any:
-        """Signed request; logs in first and retries once on an expired session."""
-        for attempt in (1, 2):
+        """Signed request; logs in first and retries once on an expired session.
+
+        Also retries once on the netvue.co twin when an nvts.co host is unreachable.
+        """
+        swapped = relogged = False
+        for _attempt in range(3):
             if self._token is None:
                 await self.async_login()
+            target = self._url(url)
             try:
                 headers = self._auth_headers()
                 if json_body is not None:
                     headers["Content-Type"] = "application/json"
                 async with self._session.request(
                     method,
-                    url,
+                    target,
                     headers=headers,
                     params=params,
                     json=json_body,
@@ -331,10 +509,14 @@ class BirdfyApi:
                     status = resp.status
                     data = await resp.json(content_type=None) if status < 500 else None
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                if not swapped and self._switch_to_fallback(err, target):
+                    swapped = True
+                    continue
                 raise BirdfyError(f"Request failed: {type(err).__name__}") from err
 
-            if status == 401 and attempt == 1:
+            if status == 401 and not relogged:
                 _LOGGER.debug("Birdfy session expired, logging in again")
+                relogged = True
                 self._token = None
                 continue
             if status == 401:
@@ -400,6 +582,77 @@ class BirdfyApi:
         except (aiohttp.ClientError, TimeoutError) as err:
             _LOGGER.debug("Photo download failed: %s", type(err).__name__)
             return None
+
+    async def async_get_event_video_url(self, serial: str, event: BirdfyEvent) -> str | None:
+        """Return a fresh, short-lived link to the event's video clip.
+
+        The link is presigned and expires; it is handed straight to the
+        player and never stored or logged.
+        """
+        data = await self._request(
+            "POST",
+            f"{CENTRAL_API}/event/downloadLink",
+            json_body={"eventList": [event.download_request(serial, ("video",))]},
+        )
+        data = _unwrap(data) if isinstance(data, dict) else data
+        for item in (data.get("eventList") if isinstance(data, dict) else None) or []:
+            if isinstance(item, dict) and str(item.get("alarmId")) == event.alarm_id:
+                for url in item.get("videoFileList") or []:
+                    if isinstance(url, str) and url.startswith("http"):
+                        return url
+        return None
+
+    # --- Camera status (battery, Wi-Fi) from the AWS IoT device shadow ---
+
+    async def _async_iot_credentials(self, group_id: str) -> dict[str, str]:
+        """Short-lived AWS keys the Birdfy cloud hands out for the camera's IoT thing."""
+        cached = self._sts.get(group_id)
+        if cached and cached[1] - STS_REFRESH_MARGIN > time.time():
+            return cached[0]
+        data = await self._get(
+            f"{self._local_endpoint}/v1/sts/client",
+            params={"type": 1, "area": "global", "groupId": group_id},
+        )
+        data = _unwrap(data) if isinstance(data, dict) else {}
+        keys = {k: data.get(k) for k in ("accessKeyId", "secretAccessKey", "sessionToken")}
+        if not all(isinstance(v, str) and v for v in keys.values()):
+            raise BirdfyError("No IoT credentials in the Birdfy response")
+        lifetime = data.get("expireTime")
+        lifetime = float(lifetime) if isinstance(lifetime, (int, float)) and lifetime > 0 else 3600
+        if lifetime > 10**9:  # an absolute time rather than a lifetime
+            lifetime = (lifetime / 1000 if lifetime > 10**12 else lifetime) - time.time()
+        self._sts[group_id] = (keys, time.time() + lifetime)
+        return keys
+
+    async def async_get_status(self, device: BirdfyDevice) -> BirdfyStatus:
+        """Read the camera status (battery, Wi-Fi) from its AWS IoT shadow.
+
+        The shadow lives in the cloud, so this does not wake the camera.
+        """
+        if not device.has_status:
+            raise BirdfyError("This camera does not report its status")
+        keys = await self._async_iot_credentials(str(device.group_id))
+        url = f"{IOT_SCHEME}://{device.iot_endpoint}/things/{quote(device.serial, safe='')}/shadow"
+        headers = _sigv4_headers(
+            "GET",
+            url,
+            device.iot_region,
+            keys["accessKeyId"],
+            keys["secretAccessKey"],
+            keys["sessionToken"],
+        )
+        try:
+            async with self._session.get(url, headers=headers, timeout=REQUEST_TIMEOUT) as resp:
+                status = resp.status
+                data = await resp.json(content_type=None) if status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise BirdfyError(f"Status request failed: {type(err).__name__}") from err
+        if status in (401, 403):
+            # The keys may have been revoked early; fetch new ones next time.
+            self._sts.pop(str(device.group_id), None)
+        if status != 200 or not isinstance(data, dict):
+            raise BirdfyError(f"HTTP {status} from AWS IoT")
+        return BirdfyStatus.from_shadow(data)
 
     # --- Live view (WebRTC through the Birdfy relay, as the Birdfy web app does) ---
 

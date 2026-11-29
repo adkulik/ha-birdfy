@@ -67,6 +67,18 @@
       "motion_events_today": {
         "name": "Mai mozgásesemények",
         "unit_of_measurement": "esemény"
+      },
+      "battery": {
+        "name": "Akkumulátor"
+      },
+      "battery_voltage": {
+        "name": "Akkumulátor-feszültség"
+      },
+      "battery_temperature": {
+        "name": "Akkumulátor-hőmérséklet"
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi-jel"
       }
     },
     "image": {
@@ -80,6 +92,17 @@
       },
       "live_secondary": {
         "name": "Élőkép (második kamera)"
+      }
+    },
+    "binary_sensor": {
+      "charging": {
+        "name": "Töltés"
+      },
+      "low_battery": {
+        "name": "Alacsony töltöttség"
+      },
+      "cloud_connection": {
+        "name": "Felhőkapcsolat"
       }
     }
   }
