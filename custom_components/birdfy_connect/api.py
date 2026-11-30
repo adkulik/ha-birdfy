@@ -38,6 +38,11 @@ MEDIA_BACKEND = "fused-v1"
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
+# Product codes (device list "productCode") by number of lenses. Unknown codes
+# get the second-lens live view too, but disabled by default.
+DUAL_LENS_PRODUCTS = frozenset({"N11"})  # Birdfy Feeder 2 Pro
+SINGLE_LENS_PRODUCTS: frozenset[str] = frozenset()
+
 # Birdfy serves the same API under two domains. The integration uses nvts.co
 # (like the Birdfy apps); if a host there stops resolving, it switches to the
 # netvue.co twin for the rest of the session.
@@ -179,6 +184,21 @@ class BirdfyDevice:
         return str(self.raw.get("iotRegion") or self.raw.get("region") or DEFAULT_REGION)
 
     @property
+    def product_code(self) -> str | None:
+        value = self.raw.get("productCode")
+        return str(value) if value else None
+
+    @property
+    def is_dual_lens(self) -> bool | None:
+        """True for known dual-lens models, False for known single-lens, None if unknown."""
+        code = self.product_code
+        if code in DUAL_LENS_PRODUCTS:
+            return True
+        if code in SINGLE_LENS_PRODUCTS:
+            return False
+        return None
+
+    @property
     def has_status(self) -> bool:
         """True when the camera reports its status (battery, Wi-Fi) over AWS IoT."""
         return bool(self.raw.get("onIot", True) and self.iot_endpoint and self.group_id)
@@ -206,6 +226,27 @@ class BirdfyDevice:
 
 # Labels Birdfy uses for a bird whose species it could not identify.
 GENERIC_LABELS: frozenset[str] = frozenset({"bird", "unknown bird", "unknown"})
+
+
+def _shape(value: Any, depth: int = 0) -> Any:
+    """Field names and value types of a response part, never the values.
+
+    Used for debug logs of responses that hold tokens (e.g. Agora live sessions).
+    """
+    if isinstance(value, str) and value[:1] in "{[":
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return f"str[{len(value)}]"
+    if isinstance(value, dict):
+        if depth >= 3:
+            return "dict"
+        return {str(k): _shape(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_shape(value[0], depth + 1)] if value else []
+    if isinstance(value, str):
+        return f"str[{len(value)}]"
+    return type(value).__name__
 
 
 def _num(value: Any) -> float | None:
@@ -683,10 +724,11 @@ class BirdfyApi:
             if provider == "NV_RELAY" and session_key:
                 return str(session_key)
             _LOGGER.debug(
-                "Live start not usable (asked for %s): provider=%s keys=%s",
+                "Live start not usable (asked for %s): provider=%s keys=%s param=%s",
                 requested,
                 provider,
                 sorted(data.keys()),
+                _shape(data.get("param")),
             )
         raise BirdfyLiveUnsupported(
             f"Birdfy offers this camera's live view only over {provider or 'an unknown provider'}, "

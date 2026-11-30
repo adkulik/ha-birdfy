@@ -48,11 +48,18 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities(
-        BirdfyLiveCamera(coordinator, serial, sensor, key)
-        for serial in coordinator.states
-        for sensor, key in SENSORS
-    )
+    entities = []
+    for serial, state in coordinator.states.items():
+        dual = state.device.is_dual_lens
+        for sensor, key in SENSORS:
+            if sensor and dual is False:
+                continue  # single-lens model: no second lens
+            entity = BirdfyLiveCamera(coordinator, serial, sensor, key)
+            if sensor and dual is None:
+                # Unknown model: the second lens may not exist.
+                entity._attr_entity_registry_enabled_default = False
+            entities.append(entity)
+    async_add_entities(entities)
 
 
 @dataclass

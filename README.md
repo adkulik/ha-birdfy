@@ -25,7 +25,7 @@ For each camera on the account:
 | `sensor.<camera>_motion_events_today` | All motion events today, birds or not (disabled by default) |
 | `image.<camera>_last_visit_photo` | Photo of the last bird visit |
 | `camera.<camera>_live_view` | Live view (main lens). Its still image is the last visit photo |
-| `camera.<camera>_live_view_second_lens` | Live view of the second lens (dual-lens models) |
+| `camera.<camera>_live_view_second_lens` | Live view of the second lens. Created for known dual-lens models (Feeder 2 Pro); for models not yet known it is created disabled, so enable it if your camera has two lenses |
 | `sensor.<camera>_battery` | Battery level (%) |
 | `binary_sensor.<camera>_charging` | On while the battery is charging (e.g. from the solar panel) |
 | `binary_sensor.<camera>_low_battery` | On when the camera reports low battery |

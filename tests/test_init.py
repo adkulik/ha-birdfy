@@ -22,7 +22,8 @@ from custom_components.birdfy_connect.diagnostics import async_get_config_entry_
 
 DEVICE = BirdfyDevice(serial="SN123", name="Etető", model="Cam2 Pro", raw={
     "serialNumber": "SN123", "deviceName": "Etető", "ownerEmail": "own@x.hu", "ownerNickname": "Zsiga",
-    "wifiMacAddress": "e8:f4:94:00:00:01", "deviceID": 99, "ownerID": 42, "region": "eu-central-1"})
+    "wifiMacAddress": "e8:f4:94:00:00:01", "deviceID": 99, "ownerID": 42, "region": "eu-central-1",
+    "productCode": "N11"})
 
 
 def ev(alarm_id, label, ago, extra=None):
@@ -404,3 +405,42 @@ async def test_status_entities_media_and_video_view(hass, hass_client):
     finally:
         for pt in patches:
             pt.stop()
+
+
+async def test_second_lens_by_model(hass):
+    from homeassistant.helpers import entity_registry as er
+    from custom_components.birdfy_connect import api as api_mod
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    for code, expect in (("N11", "enabled"), ("X99", "disabled"), ("S1", "absent")):
+        cam = BirdfyDevice(serial=f"S{code}", name=f"Cam {code}",
+                           raw={"serialNumber": f"S{code}", "deviceName": f"Cam {code}", "productCode": code})
+        entry = MockConfigEntry(domain=DOMAIN, unique_id=code, data={
+            CONF_EMAIL: f"{code}@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+        entry.add_to_hass(hass)
+        patches = api_patch([]) + [patch(f"{p}.async_get_devices", AsyncMock(return_value=[cam]))]
+        with patch.object(api_mod, "SINGLE_LENS_PRODUCTS", frozenset({"S1"})):
+            for pt in patches:
+                pt.start()
+            try:
+                assert await hass.config_entries.async_setup(entry.entry_id)
+                await hass.async_block_till_done()
+                reg = er.async_get(hass)
+                second = [e for e in er.async_entries_for_config_entry(reg, entry.entry_id)
+                          if e.unique_id.endswith("live_secondary")]
+                if expect == "absent":
+                    assert second == []
+                else:
+                    assert len(second) == 1
+                    assert (second[0].disabled_by is None) == (expect == "enabled")
+                assert await hass.config_entries.async_unload(entry.entry_id)
+            finally:
+                for pt in patches:
+                    pt.stop()
+
+
+def test_shape_hides_values():
+    from custom_components.birdfy_connect.api import _shape
+    out = _shape('{"appId": "abc", "channel": "c1", "uid": 5, "token": "secret", "ice": [{"url": "x"}]}')
+    assert out == {"appId": "str[3]", "channel": "str[2]", "uid": "int", "token": "str[6]",
+                   "ice": [{"url": "str[1]"}]}
+    assert "secret" not in str(out)
