@@ -444,3 +444,44 @@ def test_shape_hides_values():
     assert out == {"appId": "str[3]", "channel": "str[2]", "uid": "int", "token": "str[6]",
                    "ice": [{"url": "str[1]"}]}
     assert "secret" not in str(out)
+
+
+async def test_live_session_ws(hass, hass_ws_client):
+    from custom_components.birdfy_connect.api import BirdfyLiveUnsupported
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    agora = AsyncMock(return_value={"app_id": "A", "channel": "c", "token": "t", "provider": "AGORA_WEBRTC"})
+    patches = api_patch([ev("e1", "Great Tit", 60)]) + [
+        patch(f"{p}.async_live_agora", agora),
+        patch(f"{p}.async_live_start", AsyncMock(side_effect=BirdfyLiveUnsupported("only AGORA"))),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+        CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        ws = await hass_ws_client(hass)
+        await ws.send_json({"id": 1, "type": f"{DOMAIN}/live_session", "entity_id": "camera.eteto_live_view"})
+        msg = await ws.receive_json()
+        assert msg["success"] and msg["result"] == {
+            "mode": "agora", "app_id": "A", "channel": "c", "token": "t", "provider": "AGORA_WEBRTC"}
+        assert hass.states.get("camera.eteto_live_view").attributes["live_mode"] == "agora"
+
+        # A relay camera: the card plays Home Assistant's own stream.
+        agora.return_value = None
+        await ws.send_json({"id": 2, "type": f"{DOMAIN}/live_session", "entity_id": "camera.eteto_live_view_second_lens"})
+        msg = await ws.receive_json()
+        assert msg["success"] and msg["result"] == {"mode": "relay"}
+        calls = agora.await_count
+        await ws.send_json({"id": 3, "type": f"{DOMAIN}/live_session", "entity_id": "camera.eteto_live_view_second_lens"})
+        assert (await ws.receive_json())["result"] == {"mode": "relay"}
+        assert agora.await_count == calls  # known relay: no extra cloud request
+
+        await ws.send_json({"id": 4, "type": f"{DOMAIN}/live_session", "entity_id": "sensor.nope"})
+        assert (await ws.receive_json())["error"]["code"] == "not_found"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()

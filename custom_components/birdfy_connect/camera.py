@@ -129,6 +129,35 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
         self._sensor = sensor
         self._sessions: dict[str, _Session] = {}
         self.content_type = "image/jpeg"
+        # How Birdfy streams this lens: "relay" (played by Home Assistant),
+        # "agora" (played by the Birdfy live card in the browser) or None (unknown yet).
+        self.live_mode: str | None = None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str] | None:
+        return {"live_mode": self.live_mode} if self.live_mode else None
+
+    async def async_live_session(self) -> dict[str, str]:
+        """Live session data for the Birdfy live card.
+
+        Relay cameras are played by Home Assistant's own stream; for Agora
+        cameras the card gets the Agora join data.
+        """
+        if self.live_mode == "relay":
+            return {"mode": "relay"}
+        agora = await self.coordinator.api.async_live_agora(self._serial, self._sensor)
+        if agora is None:
+            self._set_live_mode("relay")
+            return {"mode": "relay"}
+        self._set_live_mode("agora")
+        return {"mode": "agora", **agora}
+
+    @callback
+    def _set_live_mode(self, mode: str) -> None:
+        if self.live_mode != mode:
+            self.live_mode = mode
+            if self.hass and self.entity_id:
+                self.async_write_ha_state()
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
@@ -150,6 +179,7 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
             except TimeoutError:
                 pass
             session.session_key = await start
+            self._set_live_mode("relay")
             if session.closed:
                 await self._async_close(session)
                 return
@@ -184,12 +214,13 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
         if not self._attr_supported_features:
             return
         _LOGGER.warning(
-            "%s: %s. Live view is turned off for this entity until Home Assistant "
-            "restarts; it shows the last visit photo instead",
+            "%s: %s. Home Assistant's own player shows the last visit photo instead; "
+            "use the Birdfy live card (custom:birdfy-live-card) to watch it live",
             self.entity_id,
             reason,
         )
         self._attr_supported_features = CameraEntityFeature(0)
+        self.live_mode = "agora"
         self.async_write_ha_state()
 
     async def async_on_webrtc_candidate(

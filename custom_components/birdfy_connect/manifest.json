@@ -1,6 +1,9 @@
 {
   "domain": "birdfy_connect",
   "name": "Birdfy",
+  "after_dependencies": [
+    "frontend"
+  ],
   "categories": [
     "security_safety.cameras",
     "garden_plants"
@@ -11,12 +14,13 @@
   "config_flow": true,
   "dependencies": [
     "http",
-    "media_source"
+    "media_source",
+    "websocket_api"
   ],
   "documentation": "https://github.com/adkulik/ha-birdfy",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/adkulik/ha-birdfy/issues",
   "requirements": [],
-  "version": "0.8.2"
+  "version": "0.9.0"
 }

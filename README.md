@@ -8,7 +8,7 @@ A Home Assistant integration for **Birdfy** bird feeder cameras (made by Netvue)
 It brings **bird visits** into Home Assistant: which species visited, when, a
 photo, a daily count, and a **live view** of the camera.
 
-> **Status: early test version (0.8), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
+> **Status: early test version (0.9), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
 > integration uses what the community has reverse-engineered. It has not yet been
 > confirmed on every Birdfy model.
 
@@ -94,13 +94,33 @@ browser; Home Assistant only passes the connection setup through, so it does no
 video processing. The camera wakes up only while you are watching, and a live
 session is closed after 10 minutes to save the battery.
 
-**Not every account gets the Birdfy relay.** For some accounts the Birdfy cloud
-offers live view only through Agora, a proprietary video service that Home
-Assistant (and go2rtc) can't play. The integration then asks for the relay once
-more; if that fails too, the live view entity logs a warning and shows the last
-visit photo instead until Home Assistant restarts. Everything else (visits,
-species, photos, events) works the same. If this happens to you, please add your
-details to [issue #3](https://github.com/adkulik/ha-birdfy/issues/3).
+**Some cameras stream over Agora instead of the Birdfy relay** (for example the
+original Birdfy Feeder). Home Assistant's own player can't play Agora, so for
+those the camera entity shows the last visit photo, and live view works in the
+**Birdfy live card** instead (experimental):
+
+```yaml
+type: custom:birdfy-live-card
+entity: camera.feeder_live_view
+# audio: true   # optional: also play the camera's sound
+```
+
+The card comes with the integration (no separate install). It shows the last
+visit photo with a play button; on play it uses Home Assistant's stream for
+relay cameras, and for Agora cameras it joins the Agora channel in your browser
+with the [Agora Web SDK](https://www.npmjs.com/package/agora-rtc-sdk-ng) (MIT,
+loaded from jsDelivr only when needed), like the Birdfy web app does. The card
+works for relay cameras too, so you can use it for any Birdfy camera.
+
+### Supported models
+
+| Model | Product code | Visits, photos, videos, battery | Live view |
+|---|---|---|---|
+| Birdfy Feeder 2 Pro (dual lens) | `N11` | ✅ | ✅ both lenses, built-in player and card |
+| Birdfy Feeder (original) | `O32` | ✅ | 🧪 Birdfy live card (Agora, experimental) |
+| Other models | | ✅ most likely | Try the card; please report in [issue #3](https://github.com/adkulik/ha-birdfy/issues/3) |
+
+You'll find your product code in the integration's diagnostics (`productCode`).
 
 ## Security and privacy
 

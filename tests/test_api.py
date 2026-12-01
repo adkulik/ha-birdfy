@@ -1,5 +1,6 @@
 """API client tests against a fake Birdfy server."""
 from aiohttp import web
+import aiohttp
 import pytest
 
 from custom_components.birdfy_connect import api as api_mod
@@ -190,3 +191,20 @@ async def test_domain_fallback():
         "https://localweb.netvue.co/v1/users/login/v2",
         "https://localweb.netvue.co/v1/devices/v3",
     ]
+
+
+async def test_live_agora():
+    from unittest.mock import AsyncMock, patch as _patch
+    from custom_components.birdfy_connect.api import AGORA_APP_ID
+    api = BirdfyApi.__new__(BirdfyApi)
+    api._region = "us-east-1"
+    agora = {"provider": "AGORA_WEBRTC", "callType": 0, "sensorId": 0,
+             "param": [{"channel": "ch-1", "token": "tok-1", "type": 1}]}
+    with _patch.object(BirdfyApi, "_request", AsyncMock(return_value=agora)) as req:
+        assert await api.async_live_agora("AG1", 0) == {
+            "app_id": AGORA_APP_ID, "channel": "ch-1", "token": "tok-1", "provider": "AGORA_WEBRTC"}
+        body = req.call_args.kwargs["json_body"]
+        assert body["provider"] == "AGORA_WEBRTC" and body["mediaBackendVersion"] == "fused-v1"
+        assert req.call_args.args[1] == "https://us-east-1-api2.nvts.co/devices/AG1/play"
+    with _patch.object(BirdfyApi, "_request", AsyncMock(return_value={"provider": "NV_RELAY", "sessionKey": "k"})):
+        assert await api.async_live_agora("S1", 0) is None

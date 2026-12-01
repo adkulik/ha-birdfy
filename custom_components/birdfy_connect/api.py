@@ -38,10 +38,17 @@ MEDIA_BACKEND = "fused-v1"
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
+# Agora App ID of the Birdfy web app (my.birdfy.com), published in its public
+# config. Cameras that the cloud doesn't route through the Birdfy relay (e.g.
+# the original Feeder) stream over Agora; the browser joins with this App ID
+# and the channel/token from the /play response, like the Birdfy web app.
+AGORA_APP_ID = "aa47eb1d445748b8b3cea9f0b2f54b30"
+AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
+
 # Product codes (device list "productCode") by number of lenses. Unknown codes
 # get the second-lens live view too, but disabled by default.
 DUAL_LENS_PRODUCTS = frozenset({"N11"})  # Birdfy Feeder 2 Pro
-SINGLE_LENS_PRODUCTS: frozenset[str] = frozenset()
+SINGLE_LENS_PRODUCTS = frozenset({"O32"})  # Birdfy Feeder (original)
 
 # Birdfy serves the same API under two domains. The integration uses nvts.co
 # (like the Birdfy apps); if a host there stops resolving, it switches to the
@@ -696,6 +703,44 @@ class BirdfyApi:
         return BirdfyStatus.from_shadow(data)
 
     # --- Live view (WebRTC through the Birdfy relay, as the Birdfy web app does) ---
+
+    async def async_live_agora(self, serial: str, sensor: int) -> dict[str, str] | None:
+        """Start a live session the Birdfy web app way and return Agora join data.
+
+        Returns None if the cloud hands out its relay instead (play that through
+        the camera entity). The token is short-lived and goes straight to the
+        requesting browser; it is never stored or logged.
+        """
+        data = await self._request(
+            "POST",
+            f"https://{self._region}-api2.nvts.co/devices/{serial}/play",
+            json_body={
+                "serialNumber": serial,
+                "callType": 0,
+                "sensorId": sensor,
+                "provider": "AGORA_WEBRTC",
+                "mediaBackendVersion": MEDIA_BACKEND,
+            },
+        )
+        data = _unwrap(data) if isinstance(data, dict) else {}
+        provider = data.get("provider")
+        if provider not in AGORA_PROVIDERS:
+            return None
+        param = data.get("param")
+        if isinstance(param, str):
+            try:
+                param = json.loads(param)
+            except ValueError:
+                param = None
+        first = param[0] if isinstance(param, list) and param else param
+        if not isinstance(first, dict) or not first.get("channel"):
+            raise BirdfyLiveError(f"No Agora channel in the {provider} response")
+        return {
+            "app_id": AGORA_APP_ID,
+            "channel": str(first["channel"]),
+            "token": str(first.get("token") or ""),
+            "provider": str(provider),
+        }
 
     async def async_live_start(self, serial: str, sensor: int) -> str:
         """Ask the camera for a live session; returns the relay session key.
