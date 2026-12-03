@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import logging
+from typing import Any
 import uuid
 
 from webrtc_models import RTCIceCandidateInit
@@ -130,19 +131,30 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
         self._sessions: dict[str, _Session] = {}
         self.content_type = "image/jpeg"
         # How Birdfy streams this lens: "relay" (played by Home Assistant),
-        # "agora" (played by the Birdfy live card in the browser) or None (unknown yet).
+        # "agora" or "vicohome" (played by the Birdfy live card in the browser) or
+        # None (unknown yet).
         self.live_mode: str | None = None
+        if coordinator.states[serial].device.is_vicohome:
+            # Home Assistant's own player can't play these; the card can.
+            self._attr_supported_features = CameraEntityFeature(0)
+            self.live_mode = "vicohome"
 
     @property
     def extra_state_attributes(self) -> dict[str, str] | None:
         return {"live_mode": self.live_mode} if self.live_mode else None
 
-    async def async_live_session(self) -> dict[str, str]:
+    async def async_live_session(self) -> dict[str, Any]:
         """Live session data for the Birdfy live card.
 
         Relay cameras are played by Home Assistant's own stream; for Agora
-        cameras the card gets the Agora join data.
+        cameras the card gets the Agora join data, for VicoHome cameras (Bamboo
+        Mini) a WebRTC ticket.
         """
+        device = self.state_data.device
+        if device.is_vicohome:
+            ticket = await self.coordinator.api.async_vicohome_ticket(device)
+            self._set_live_mode("vicohome")
+            return {"mode": "vicohome", "ticket": ticket}
         if self.live_mode == "relay":
             return {"mode": "relay"}
         agora = await self.coordinator.api.async_live_agora(self._serial, self._sensor)

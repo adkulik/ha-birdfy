@@ -18,6 +18,7 @@ import hmac
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 from datetime import UTC, datetime
@@ -48,7 +49,10 @@ AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
 # Product codes (device list "productCode") by number of lenses. Unknown codes
 # get the second-lens live view too, but disabled by default.
 DUAL_LENS_PRODUCTS = frozenset({"N11"})  # Birdfy Feeder 2 Pro
-SINGLE_LENS_PRODUCTS = frozenset({"O32"})  # Birdfy Feeder (original)
+SINGLE_LENS_PRODUCTS = frozenset({"O32", "O01"})  # Birdfy Feeder (original), Bamboo Mini
+# Product codes whose status and live view run on the VicoHome (Addx) cloud
+# instead of AWS IoT and the Birdfy relay/Agora.
+VICOHOME_PRODUCTS = frozenset({"O01"})  # Birdfy Feeder Bamboo Mini
 
 # Birdfy serves the same API under two domains. The integration uses nvts.co
 # (like the Birdfy apps); if a host there stops resolving, it switches to the
@@ -60,6 +64,33 @@ FALLBACK_DOMAIN = ".netvue.co"
 IOT_SERVICE = "iotdata"
 IOT_SCHEME = "https"
 STS_REFRESH_MARGIN = 300  # seconds before expiry
+
+# VicoHome (Addx) cloud, used by some Birdfy cameras (Bamboo Mini). The Birdfy
+# session is exchanged for a VicoHome token, like the Birdfy web app does.
+VICOHOME_HOST_SUFFIX = ".vicohome.io"
+VICOHOME_TOKEN_LIFETIME = 1800  # seconds to reuse an exchanged token
+VICOHOME_APP = {
+    "bundle": "com.netviewtech.mynetvue",
+    "channelId": 1000,
+    "appBuild": "online-build",
+    "appName": "Netvue",
+    "appType": "iOS",
+    "countryId": "",
+    "tenantId": "netvue",
+    "version": 99999,
+}
+# Fields of a VicoHome WebRTC ticket the live card needs.
+VICOHOME_TICKET_FIELDS = (
+    "signalServer",
+    "iceServer",
+    "groupId",
+    "id",
+    "traceId",
+    "time",
+    "sign",
+    "role",
+    "kissTarget",
+)
 
 
 def _swap_domain(url: str) -> str:
@@ -206,8 +237,23 @@ class BirdfyDevice:
         return None
 
     @property
+    def vicohome_serial(self) -> str | None:
+        """The camera's VicoHome (Addx) serial number, if it has one."""
+        value = self.raw.get("addxSn")
+        return str(value) if isinstance(value, (str, int)) and str(value) else None
+
+    @property
+    def is_vicohome(self) -> bool:
+        """True for cameras on the VicoHome (Addx) cloud, like the Bamboo Mini."""
+        return self.vicohome_serial is not None and (
+            self.product_code in VICOHOME_PRODUCTS or not self.iot_endpoint
+        )
+
+    @property
     def has_status(self) -> bool:
-        """True when the camera reports its status (battery, Wi-Fi) over AWS IoT."""
+        """True when the camera reports its status (battery, Wi-Fi)."""
+        if self.is_vicohome:
+            return True
         return bool(self.raw.get("onIot", True) and self.iot_endpoint and self.group_id)
 
     @classmethod
@@ -432,6 +478,7 @@ class BirdfyApi:
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
         self._fallback = False
         self._sts: dict[str, tuple[dict[str, str], float]] = {}
+        self._vico: tuple[dict[str, str], float] | None = None
 
     @property
     def api_base(self) -> str:
@@ -506,6 +553,7 @@ class BirdfyApi:
         self._region = str(data.get("region") or DEFAULT_REGION)
         self._local_endpoint = str(data.get("localEndpoint") or DEFAULT_LOCAL_ENDPOINT)
         self._sts.clear()
+        self._vico = None
         _LOGGER.debug("Birdfy login ok (region %s)", self._region)
 
     def _auth_headers(self) -> dict[str, str]:
@@ -676,7 +724,10 @@ class BirdfyApi:
         """Read the camera status (battery, Wi-Fi) from its AWS IoT shadow.
 
         The shadow lives in the cloud, so this does not wake the camera.
+        VicoHome cameras report it through the VicoHome cloud instead.
         """
+        if device.is_vicohome:
+            return await self._async_vicohome_status(device)
         if not device.has_status:
             raise BirdfyError("This camera does not report its status")
         keys = await self._async_iot_credentials(str(device.group_id))
@@ -701,6 +752,113 @@ class BirdfyApi:
         if status != 200 or not isinstance(data, dict):
             raise BirdfyError(f"HTTP {status} from AWS IoT")
         return BirdfyStatus.from_shadow(data)
+
+    # --- VicoHome (Addx) cloud: status and live view of e.g. the Bamboo Mini ---
+
+    async def _async_vicohome_auth(self) -> dict[str, str]:
+        """Exchange the Birdfy session for a VicoHome token (cached)."""
+        if self._vico and self._vico[1] > time.time():
+            return self._vico[0]
+        data = await self._get(f"{PLAY_API}/addx/token/v2", params={"region": self._region})
+        data = _unwrap(data) if isinstance(data, dict) else {}
+        token, endpoint = data.get("token"), data.get("endpoint")
+        if not isinstance(token, str) or not token:
+            raise BirdfyError("No VicoHome token in the Birdfy response")
+        parts = urlsplit(str(endpoint or ""))
+        host = parts.hostname or ""
+        if (
+            parts.scheme != "https"
+            or not host.endswith(VICOHOME_HOST_SUFFIX)
+            or parts.username
+            or parts.password
+            or parts.query
+        ):
+            raise BirdfyError("Unexpected VicoHome endpoint in the Birdfy response")
+        auth = {
+            "token": token if token.startswith("Bearer ") else f"Bearer {token}",
+            "endpoint": f"https://{parts.netloc}",
+            "language": str(data.get("language") or "en"),
+            "country": str(data.get("countryNo") or "US").upper(),
+        }
+        self._vico = (auth, time.time() + VICOHOME_TOKEN_LIFETIME)
+        return auth
+
+    async def _async_vicohome_request(
+        self, device: BirdfyDevice, path: str, extra: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """POST to the VicoHome API for one camera; retries once with a fresh token."""
+        serial = device.vicohome_serial
+        if not serial:
+            raise BirdfyError("This camera has no VicoHome serial number")
+        for attempt in (1, 2):
+            auth = await self._async_vicohome_auth()
+            payload: dict[str, Any] = {
+                "requestId": str(uuid.uuid4()),
+                "language": auth["language"],
+                "countryNo": auth["country"],
+                "serialNumber": serial,
+                "app": VICOHOME_APP,
+                **(extra or {}),
+            }
+            headers = {
+                "Authorization": auth["token"],
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "X-Nvs-A4x-Region": self._region,
+            }
+            try:
+                async with self._session.post(
+                    f"{auth['endpoint']}{path}",
+                    json=payload,
+                    headers=headers,
+                    timeout=REQUEST_TIMEOUT,
+                    allow_redirects=False,
+                ) as resp:
+                    status = resp.status
+                    data = await resp.json(content_type=None) if status == 200 else None
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                raise BirdfyError(f"VicoHome request failed: {type(err).__name__}") from err
+            ok = status == 200 and isinstance(data, dict) and data.get("result") == 0
+            if ok and isinstance(data.get("data"), dict):
+                return data["data"]
+            _LOGGER.debug(
+                "VicoHome %s not usable: HTTP %s, result=%s",
+                path,
+                status,
+                data.get("result") if isinstance(data, dict) else None,
+            )
+            self._vico = None  # the token may have expired; get a new one
+            if attempt == 1 and (status == 401 or (status == 200 and not ok)):
+                continue
+            break
+        raise BirdfyError(f"VicoHome rejected {path} (HTTP {status})")
+
+    async def _async_vicohome_status(self, device: BirdfyDevice) -> BirdfyStatus:
+        data = await self._async_vicohome_request(device, "/device/selectsingledevice")
+        battery, rssi, online = (
+            data.get("batteryLevel"),
+            data.get("signalStrength"),
+            data.get("online"),
+        )
+        _LOGGER.debug(
+            "VicoHome status fields: %s", _shape({k: data.get(k) for k in ("isCharging",)})
+        )
+        return BirdfyStatus(
+            battery=battery if type(battery) is int and 0 <= battery <= 100 else None,
+            wifi_signal=rssi if type(rssi) is int and -127 <= rssi < 0 else None,
+            connected=bool(online) if online in (0, 1) and type(online) is int else None,
+        )
+
+    async def async_vicohome_ticket(self, device: BirdfyDevice) -> dict[str, Any]:
+        """Short-lived WebRTC ticket for the live card (never stored or logged)."""
+        data = await self._async_vicohome_request(
+            device, "/device/getWebrtcTicket", {"verifyDormancyStatus": True}
+        )
+        ticket = {k: data[k] for k in VICOHOME_TICKET_FIELDS if k in data}
+        if not ticket.get("signalServer") or not ticket.get("iceServer"):
+            _LOGGER.debug("VicoHome ticket shape: %s", _shape(data))
+            raise BirdfyLiveError("No WebRTC ticket in the VicoHome response")
+        return ticket
 
     # --- Live view (WebRTC through the Birdfy relay, as the Birdfy web app does) ---
 
