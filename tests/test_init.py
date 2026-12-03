@@ -485,3 +485,42 @@ async def test_live_session_ws(hass, hass_ws_client):
     finally:
         for x in patches:
             x.stop()
+
+
+async def test_vicohome_camera(hass, hass_ws_client):
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    cam = BirdfyDevice(serial="SB1", name="Bamboo", raw={
+        "serialNumber": "SB1", "deviceName": "Bamboo", "productCode": "O01", "addxSn": "AX1"})
+    ticket = {"signalServer": "wss://s.smartvideogo.com", "iceServer": [{"url": "turn:t"}]}
+    status = AsyncMock(return_value=api_mod_status(battery=77, wifi_signal=-55, connected=True))
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[cam])),
+        patch(f"{p}.async_vicohome_ticket", AsyncMock(return_value=ticket)),
+        patch(f"{p}.async_get_status", status),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="vico", data={
+        CONF_EMAIL: "v@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        state = hass.states.get("camera.bamboo_live_view")
+        assert state.attributes["live_mode"] == "vicohome"
+        assert not state.attributes.get("supported_features")  # no built-in player
+        assert hass.states.get("camera.bamboo_live_view_second_lens") is None
+        assert hass.states.get("sensor.bamboo_battery").state == "77"
+        ws = await hass_ws_client(hass)
+        await ws.send_json({"id": 1, "type": f"{DOMAIN}/live_session", "entity_id": "camera.bamboo_live_view"})
+        msg = await ws.receive_json()
+        assert msg["success"] and msg["result"] == {"mode": "vicohome", "ticket": ticket}
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()
+
+
+def api_mod_status(**kw):
+    from custom_components.birdfy_connect.api import BirdfyStatus
+    return BirdfyStatus(**kw)

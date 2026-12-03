@@ -208,3 +208,62 @@ async def test_live_agora():
         assert req.call_args.args[1] == "https://us-east-1-api2.nvts.co/devices/AG1/play"
     with _patch.object(BirdfyApi, "_request", AsyncMock(return_value={"provider": "NV_RELAY", "sessionKey": "k"})):
         assert await api.async_live_agora("S1", 0) is None
+
+
+class _Resp:
+    def __init__(self, status, data):
+        self.status, self._data = status, data
+
+    async def json(self, content_type=None):
+        return self._data
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+async def test_vicohome_status_and_ticket():
+    from unittest.mock import AsyncMock, MagicMock, patch as _patch
+    from custom_components.birdfy_connect.api import BirdfyDevice, BirdfyError
+
+    dev = BirdfyDevice.from_api({"serialNumber": "S9", "productCode": "O01", "addxSn": "AX9",
+                                 "iotEndpoint": "x.iot", "groupId": 1})
+    assert dev.is_vicohome and dev.has_status and dev.is_dual_lens is False
+    assert not BirdfyDevice.from_api({"serialNumber": "S1", "productCode": "N11"}).is_vicohome
+
+    api = BirdfyApi.__new__(BirdfyApi)
+    api._region, api._vico = "eu-central-1", None
+    calls = []
+    replies = [
+        _Resp(200, {"result": -1}),  # first token rejected -> new token, retry
+        _Resp(200, {"result": 0, "data": {"batteryLevel": 87, "signalStrength": -61, "online": 1}}),
+        _Resp(200, {"result": 0, "data": {
+            "signalServer": "wss://sig.smartvideogo.com", "iceServer": [{"url": "turn:t"}],
+            "groupId": "g", "id": "v", "traceId": "tr", "time": 1, "sign": "sign=a&accessToken=b",
+            "role": "viewer", "kissTarget": "v1", "secretStuff": "x"}}),
+    ]
+
+    def post(url, json, headers, **kw):
+        calls.append((url, json, headers))
+        return replies.pop(0)
+
+    api._session = MagicMock(post=post)
+    token = AsyncMock(return_value={"token": "T", "endpoint": "https://api-us.vicohome.io"})
+    with _patch.object(BirdfyApi, "_get", token):
+        status = await api.async_get_status(dev)
+        assert (status.battery, status.wifi_signal, status.connected) == (87, -61, True)
+        assert token.await_count == 2  # re-exchanged after the rejection
+        url, body, headers = calls[-1]
+        assert url == "https://api-us.vicohome.io/device/selectsingledevice"
+        assert body["serialNumber"] == "AX9" and headers["Authorization"] == "Bearer T"
+        ticket = await api.async_vicohome_ticket(dev)
+        assert "secretStuff" not in ticket and ticket["groupId"] == "g"
+        assert token.await_count == 2  # cached token reused
+        assert calls[-1][1]["verifyDormancyStatus"] is True
+
+    api._vico = None
+    with _patch.object(BirdfyApi, "_get", AsyncMock(return_value={"token": "T", "endpoint": "https://evil.example"})):
+        with pytest.raises(BirdfyError):
+            await api.async_get_status(dev)

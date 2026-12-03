@@ -5,7 +5,12 @@
  * integration how this camera streams:
  *  - "relay": Home Assistant plays it with its own camera stream;
  *  - "agora": the card joins the Agora channel with the Agora Web SDK, like
- *    the Birdfy web app (my.birdfy.com) does.
+ *    the Birdfy web app (my.birdfy.com) does;
+ *  - "vicohome": cameras on the VicoHome (Addx) cloud, like the Bamboo Mini.
+ *    The card talks WebRTC to the camera through VicoHome's signaling server.
+ *    Based on the work of MBB1996 (ha-birdfy PR #10); the data channel packet
+ *    format follows the MIT-licensed VicoCam by eddieb999-sudo
+ *    (https://github.com/eddieb999-sudo/vicocam).
  * Live sessions stop after 10 minutes, when the card is closed, or when the
  * page is hidden, to save the camera battery.
  *
@@ -47,13 +52,308 @@ function loadAgora() {
   return agoraSdk;
 }
 
+// --- VicoHome (Addx) WebRTC ---
+
+const b64json = (obj) =>
+  btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(obj))));
+const unb64json = (value) =>
+  JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(value), (c) => c.charCodeAt(0))));
+
+function vicoSignalingUrl(t) {
+  const url = new URL(t.signalServer);
+  if (
+    url.protocol !== "wss:" ||
+    !(url.hostname.endsWith(".smartvideogo.com") || url.hostname.endsWith(".vicohome.io")) ||
+    url.username || url.password || url.search || url.hash
+  ) {
+    throw new Error("Unexpected signaling server");
+  }
+  for (const key of ["groupId", "id", "traceId", "time", "sign"]) {
+    if (!t[key]) throw new Error(`Incomplete live ticket (${key})`);
+  }
+  const auth = new URLSearchParams(`sign=${t.sign}`);
+  if (!auth.get("sign") || !auth.get("accessToken")) {
+    throw new Error("Live ticket has no signaling authorization");
+  }
+  url.pathname = `/${encodeURIComponent(t.groupId)}/viewer/${encodeURIComponent(t.id)}`;
+  url.search = new URLSearchParams({
+    traceId: t.traceId,
+    time: String(t.time),
+    sign: auth.get("sign"),
+    accessToken: auth.get("accessToken"),
+    name: "a4x",
+  }).toString();
+  return url.toString();
+}
+
+// The camera hangs up on the browser's default offer. Keep only the H.264
+// configurations the Birdfy web app offers (packetization mode 1) with their
+// RTX, plus AV1 and the repair codecs.
+const VICO_H264_PROFILES = new Set(["42001f", "42e01f", "4d001f", "f4001f"]);
+const VICO_OTHER_CODECS = new Set(["av1", "red", "ulpfec", "flexfec-03"]);
+
+function vicoFilterOffer(sdp) {
+  const lines = sdp.split(/\r?\n/);
+  const start = lines.findIndex((l) => l.startsWith("m=video "));
+  if (start < 0) throw new Error("No video in the offer");
+  let end = lines.findIndex((l, i) => i > start && l.startsWith("m="));
+  if (end < 0) end = lines.length;
+  const section = lines.slice(start, end);
+  const codecs = new Map();
+  const fmtp = new Map();
+  for (const line of section) {
+    let m = line.match(/^a=rtpmap:(\d+) ([^/]+)\//i);
+    if (m) codecs.set(m[1], m[2].toLowerCase());
+    m = line.match(/^a=fmtp:(\d+) (.+)$/i);
+    if (m) {
+      fmtp.set(m[1], new Map(m[2].split(";").map((p) => {
+        const i = p.indexOf("=");
+        return i < 0 ? [p.trim(), ""] : [p.slice(0, i).trim().toLowerCase(), p.slice(i + 1).trim().toLowerCase()];
+      })));
+    }
+  }
+  const header = section[0].split(/\s+/);
+  const ids = header.slice(3);
+  const keep = new Set();
+  for (const id of ids) {
+    const name = codecs.get(id);
+    const params = fmtp.get(id);
+    if (name === "h264" && params?.get("packetization-mode") === "1" &&
+        VICO_H264_PROFILES.has(params.get("profile-level-id"))) keep.add(id);
+    else if (VICO_OTHER_CODECS.has(name)) keep.add(id);
+  }
+  if (![...keep].some((id) => codecs.get(id) === "h264")) {
+    throw new Error("This browser offers no H.264 profile the camera accepts");
+  }
+  for (const id of ids) {
+    if (codecs.get(id) === "rtx" && keep.has(fmtp.get(id)?.get("apt"))) keep.add(id);
+  }
+  const body = section.slice(1).filter((l) => {
+    const m = l.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)(?:\s|$)/);
+    return !m || keep.has(m[1]);
+  });
+  return [
+    ...lines.slice(0, start),
+    [...header.slice(0, 3), ...ids.filter((id) => keep.has(id))].join(" "),
+    ...body,
+    ...lines.slice(end),
+  ].join("\r\n");
+}
+
+function vicoPacket(obj, seq) {
+  const body = new TextEncoder().encode(JSON.stringify(obj));
+  const buf = new Uint8Array(12 + body.length);
+  buf.set([0xab, 0xcd, 0x18, 0]);
+  const view = new DataView(buf.buffer);
+  view.setUint16(4, seq & 0xffff);
+  view.setUint16(10, body.length);
+  buf.set(body, 12);
+  return buf.buffer;
+}
+
+class VicoSession {
+  constructor(ticket, video, { audio, onFail }) {
+    this.t = ticket;
+    this.video = video;
+    this.audio = audio;
+    this.onFail = onFail;
+    this.closed = false;
+    this.seq = 0;
+    this.pendingLocal = [];
+    this.pendingRemote = [];
+    this.offerSent = false;
+    this.remoteSet = false;
+    this.chain = Promise.resolve();
+    this.timers = [];
+  }
+
+  fail(message) {
+    if (this.closed) return;
+    this.close();
+    this.onFail(message);
+  }
+
+  async start() {
+    const t = this.t;
+    const url = vicoSignalingUrl(t);
+    const iceServers = (t.iceServer || []).map((s) => ({
+      urls: s.url || s.urls,
+      username: s.username,
+      credential: s.credential,
+    }));
+    if (!iceServers.length) throw new Error("Live ticket has no ICE servers");
+    this.sid = `web-${t.id}-${Date.now()}`;
+
+    // The camera expects an audio sender like the Birdfy web app's; send
+    // silence instead of opening the microphone.
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    this.ctx = new Ctx();
+    const dest = this.ctx.createMediaStreamDestination();
+    const src = this.ctx.createConstantSource();
+    src.offset.value = 0;
+    src.connect(dest);
+    src.start();
+    const silence = dest.stream.getAudioTracks()[0];
+    this.ctx.resume().catch(() => {});
+
+    const pc = (this.pc = new RTCPeerConnection({ iceServers }));
+    const audio = pc.addTransceiver("audio", { direction: "sendrecv" });
+    await audio.sender.replaceTrack(silence);
+    const video = pc.addTransceiver("video", { direction: "recvonly" });
+    const wanted = ["video/h264", "video/rtx", "video/av1", "video/red", "video/ulpfec", "video/flexfec-03"];
+    const caps = (RTCRtpReceiver.getCapabilities("video")?.codecs || []).filter((c) =>
+      wanted.includes(c.mimeType.toLowerCase())
+    );
+    const rank = (c) => {
+      const m = c.mimeType.toLowerCase();
+      return m === "video/h264" || m === "video/rtx" ? 0 : wanted.indexOf(m);
+    };
+    try {
+      video.setCodecPreferences(caps.sort((a, b) => rank(a) - rank(b)));
+    } catch (e) {
+      /* the SDP filter below still applies */
+    }
+
+    const stream = new MediaStream();
+    this.video.srcObject = stream;
+    this.video.muted = !this.audio;
+    pc.ontrack = (e) => {
+      stream.addTrack(e.track);
+      this.video.play().catch(() => {});
+    };
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return;
+      const c = e.candidate.toJSON();
+      if (this.offerSent) this.send("ICE_CANDIDATE", c);
+      else this.pendingLocal.push(c);
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed") this.fail("The connection to the camera failed");
+    };
+
+    const dc = (this.dc = pc.createDataChannel("webDataChannel"));
+    dc.binaryType = "arraybuffer";
+    const dcSend = (action, extra = {}) => {
+      if (this.closed || dc.readyState !== "open") return;
+      dc.send(vicoPacket({
+        action,
+        requestID: `${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
+        connectionID: "web",
+        timeStamp: Math.floor(Date.now() / 1000),
+        ...extra,
+      }, ++this.seq));
+    };
+    dc.onopen = () => {
+      this.timers.push(setTimeout(() => dcSend("dataChannelConnected", { channelID: 1 }), 400));
+      this.timers.push(setTimeout(
+        () => dcSend("startLive", { targetId: String(t.groupId), size: "640x360", resolution: "auto" }),
+        800
+      ));
+    };
+
+    const ws = (this.ws = new WebSocket(url));
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return;
+      this.chain = this.chain
+        .then(() => this.onSignal(e.data))
+        .catch((err) => this.fail(`Signaling failed: ${err.message || err.name}`));
+    };
+    ws.onerror = () => this.fail("Could not reach the VicoHome signaling server");
+    ws.onclose = (e) => {
+      if (!this.closed && !this.video.videoWidth) this.fail(`The signaling server closed the connection (${e.code})`);
+    };
+  }
+
+  send(type, payload) {
+    if (this.closed || this.ws?.readyState !== WebSocket.OPEN) return;
+    const msg = {
+      messageType: type,
+      recipientClientId: String(this.t.groupId),
+      senderClientId: String(this.t.id),
+      sessionId: this.sid,
+      mode: "vicoo",
+      messagePayload: b64json(payload),
+    };
+    if (type === "SDP_OFFER") {
+      msg.resolution = "auto";
+      msg.viewerType = "netvue_web_sdk";
+    }
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  async onSignal(raw) {
+    if (this.closed) return;
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch (e) {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+    const type = msg.messageType;
+    if (type === "PEER_IN") {
+      let peer = {};
+      try {
+        peer = typeof msg.messagePayload === "string" ? unb64json(msg.messagePayload) || {} : {};
+      } catch (e) {
+        /* presence without payload */
+      }
+      const camera = String(this.t.groupId);
+      const ids = [peer.clientId, peer.peerId, peer.id, peer.serialNumber, peer.senderClientId]
+        .filter((v) => v !== undefined && v !== null)
+        .map(String);
+      if ((String(msg.senderClientId ?? "") === camera || ids.includes(camera)) && !this.offerStarted) {
+        await this.sendOffer();
+      }
+      return;
+    }
+    if (typeof msg.messagePayload !== "string") return;
+    if (type === "ICE_CANDIDATE") {
+      const cand = unb64json(msg.messagePayload);
+      if (this.remoteSet) await this.pc.addIceCandidate(cand).catch(() => {});
+      else this.pendingRemote.push(cand);
+    } else if (type === "SDP_ANSWER" && this.pc.signalingState === "have-local-offer") {
+      const answer = unb64json(msg.messagePayload);
+      await this.pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+      this.remoteSet = true;
+      for (const c of this.pendingRemote) await this.pc.addIceCandidate(c).catch(() => {});
+      this.pendingRemote = [];
+    }
+  }
+
+  async sendOffer() {
+    this.offerStarted = true;
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription({ type: "offer", sdp: vicoFilterOffer(offer.sdp) });
+    if (this.closed) return;
+    this.send("SDP_OFFER", { type: "offer", sdp: this.pc.localDescription.sdp });
+    this.offerSent = true;
+    for (const c of this.pendingLocal) this.send("ICE_CANDIDATE", c);
+    this.pendingLocal = [];
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.timers.forEach(clearTimeout);
+    for (const close of [() => this.dc?.close(), () => this.pc?.close(), () => this.ws?.close(), () => this.ctx?.close()]) {
+      try {
+        close();
+      } catch (e) {
+        /* already closed */
+      }
+    }
+    this.video.srcObject = null;
+  }
+}
+
 class BirdfyLiveCard extends HTMLElement {
   setConfig(config) {
     if (!config || !config.entity || !String(config.entity).startsWith("camera.")) {
       throw new Error("Set 'entity' to a Birdfy live view camera");
     }
     this._config = config;
-    this._mode = "idle"; // idle | connecting | relay | agora
+    this._mode = "idle"; // idle | connecting | relay | agora | vicohome
     if (this._root) this._render();
   }
 
@@ -174,6 +474,8 @@ class BirdfyLiveCard extends HTMLElement {
       if (this._mode !== "connecting") return; // stopped meanwhile
       if (info.mode === "agora") {
         await this._startAgora(info);
+      } else if (info.mode === "vicohome") {
+        await this._startVicohome(info);
       } else {
         this._mode = "relay";
         await this._showPicture(true);
@@ -213,8 +515,39 @@ class BirdfyLiveCard extends HTMLElement {
     await client.join(info.app_id, info.channel, info.token || null, null);
   }
 
+  async _startVicohome(info) {
+    const video = document.createElement("video");
+    video.autoplay = true;
+    video.playsInline = true;
+    video.style.cssText = "width:100%;height:100%;object-fit:contain;display:block";
+    this._mode = "vicohome";
+    const session = new VicoSession(info.ticket, video, {
+      audio: Boolean(this._config.audio),
+      onFail: (message) => {
+        if (this._vico !== session) return;
+        this._stop().then(() => this._message(`Live view failed: ${message}`));
+      },
+    });
+    this._vico = session;
+    // Show the video once the first frame is decoded; until then keep the photo.
+    video.addEventListener("loadeddata", () => {
+      if (this._vico !== session) return;
+      this._innerHost.style.display = "none";
+      this._videoEl.classList.add("on");
+    });
+    this._videoEl.replaceChildren(video);
+    this._connectTimer = setTimeout(() => {
+      if (this._vico === session && !video.videoWidth) session.fail("The camera did not send video (timeout)");
+    }, 45000);
+    await session.start();
+  }
+
   async _stop() {
     clearTimeout(this._timer);
+    clearTimeout(this._connectTimer);
+    const vico = this._vico;
+    this._vico = undefined;
+    if (vico) vico.close();
     const client = this._client;
     this._client = undefined;
     if (client) {
@@ -238,7 +571,7 @@ if (!customElements.get("birdfy-live-card")) {
   window.customCards.push({
     type: "birdfy-live-card",
     name: "Birdfy live view",
-    description: "Live view of a Birdfy camera, including cameras that stream over Agora.",
+    description: "Live view of a Birdfy camera, including cameras that stream over Agora or VicoHome.",
     preview: false,
   });
 }

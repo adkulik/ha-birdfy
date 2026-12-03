@@ -8,7 +8,7 @@ A Home Assistant integration for **Birdfy** bird feeder cameras (made by Netvue)
 It brings **bird visits** into Home Assistant: which species visited, when, a
 photo, a daily count, and a **live view** of the camera.
 
-> **Status: early test version (0.9), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
+> **Status: early test version (0.10), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
 > integration uses what the community has reverse-engineered. It has not yet been
 > confirmed on every Birdfy model.
 
@@ -94,10 +94,10 @@ browser; Home Assistant only passes the connection setup through, so it does no
 video processing. The camera wakes up only while you are watching, and a live
 session is closed after 10 minutes to save the battery.
 
-**Some cameras stream over Agora instead of the Birdfy relay** (for example the
-original Birdfy Feeder). Home Assistant's own player can't play Agora, so for
-those the camera entity shows the last visit photo, and live view works in the
-**Birdfy live card** instead (experimental):
+**Some cameras stream over Agora or VicoHome instead of the Birdfy relay** (for
+example the original Birdfy Feeder and the Bamboo Mini). Home Assistant's own
+player can't play those, so for them the camera entity shows the last visit
+photo, and live view works in the **Birdfy live card** instead:
 
 ```yaml
 type: custom:birdfy-live-card
@@ -109,8 +109,11 @@ The card comes with the integration (no separate install). It shows the last
 visit photo with a play button; on play it uses Home Assistant's stream for
 relay cameras, and for Agora cameras it joins the Agora channel in your browser
 with the [Agora Web SDK](https://www.npmjs.com/package/agora-rtc-sdk-ng) (MIT,
-loaded from jsDelivr only when needed), like the Birdfy web app does. The card
-works for relay cameras too, so you can use it for any Birdfy camera.
+loaded from jsDelivr only when needed), like the Birdfy web app does. VicoHome
+cameras (Bamboo Mini) are played over WebRTC straight from the camera, through
+VicoHome's own servers; the card sends silence as its audio track and never
+uses your microphone. The card works for relay cameras too, so you can use it
+for any Birdfy camera.
 
 ### Supported models
 
@@ -118,6 +121,7 @@ works for relay cameras too, so you can use it for any Birdfy camera.
 |---|---|---|---|
 | Birdfy Feeder 2 Pro (dual lens) | `N11` | ✅ | ✅ both lenses, built-in player and card |
 | Birdfy Feeder (original) | `O32` | ✅ | ✅ Birdfy live card (Agora) |
+| Birdfy Feeder Bamboo Mini | `O01` | ✅ (no charging state or battery temperature) | 🧪 Birdfy live card (VicoHome, experimental) |
 | Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).
@@ -207,6 +211,10 @@ The cloud protocol details come from community reverse-engineering work, in
 particular [aubreybailey/birdfy](https://github.com/aubreybailey/birdfy) and
 [sebsst/birdfy-rtsp](https://github.com/sebsst/birdfy-rtsp). This integration is
 an independent implementation.
+
+Bamboo Mini (VicoHome) support is based on the research and code of
+[MBB1996](https://github.com/MBB1996) (#10); the live view data channel format
+follows the MIT-licensed [VicoCam](https://github.com/eddieb999-sudo/vicocam).
 
 Species names: Gill F, D Donsker & P Rasmussen (Eds), IOC World Bird List,
 multilingual version compiled by Peter Kovalik —
