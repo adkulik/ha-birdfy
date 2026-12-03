@@ -117,8 +117,8 @@ works for relay cameras too, so you can use it for any Birdfy camera.
 | Model | Product code | Visits, photos, videos, battery | Live view |
 |---|---|---|---|
 | Birdfy Feeder 2 Pro (dual lens) | `N11` | ✅ | ✅ both lenses, built-in player and card |
-| Birdfy Feeder (original) | `O32` | ✅ | 🧪 Birdfy live card (Agora, experimental) |
-| Other models | | ✅ most likely | Try the card; please report in [issue #3](https://github.com/adkulik/ha-birdfy/issues/3) |
+| Birdfy Feeder (original) | `O32` | ✅ | ✅ Birdfy live card (Agora) |
+| Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).
 
