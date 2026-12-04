@@ -352,8 +352,11 @@ class BirdfyLiveCard extends HTMLElement {
     if (!config || !config.entity || !String(config.entity).startsWith("camera.")) {
       throw new Error("Set 'entity' to a Birdfy live view camera");
     }
-    this._config = config;
-    this._mode = "idle"; // idle | connecting | relay | agora | vicohome
+    this._config = { show_preview: true, ...config };
+    // idle | connecting | relay | agora | vicohome | ended
+    this._mode = "idle";
+    this._live = false;
+    this._shown = false;
     if (this._root) this._render();
   }
 
@@ -394,28 +397,49 @@ class BirdfyLiveCard extends HTMLElement {
         .stage { position: relative; background: #000; }
         .video { width: 100%; aspect-ratio: 16 / 9; display: none; }
         .video.on { display: block; }
+        .placeholder { position: relative; width: 100%; aspect-ratio: 16 / 9;
+          background: var(--secondary-background-color, #222); color: var(--secondary-text-color, #aaa);
+          font-size: 13px; }
+        .placeholder span { position: absolute; left: 12px; bottom: 10px; display: flex;
+          align-items: center; gap: 6px; }
+        .placeholder ha-icon { --mdc-icon-size: 18px; }
         .overlay { position: absolute; inset: 0; display: flex; align-items: center;
           justify-content: center; pointer-events: none; }
         button { pointer-events: auto; border: none; border-radius: 50%; width: 56px; height: 56px;
           background: rgba(0,0,0,.55); color: #fff; font-size: 26px; cursor: pointer; }
         .stop { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; font-size: 16px; }
+        .badge { position: absolute; top: 10px; left: 10px; display: none; align-items: center; gap: 6px;
+          padding: 3px 8px; border-radius: 4px; background: #d32f2f; color: #fff;
+          font: 600 12px/1.4 sans-serif; letter-spacing: .05em; pointer-events: none; }
+        .badge.on { display: flex; }
+        .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #fff;
+          animation: blink 1.6s ease-in-out infinite; }
         .msg { position: absolute; left: 8px; right: 8px; bottom: 8px; color: #fff; font-size: 13px;
-          background: rgba(0,0,0,.6); border-radius: 6px; padding: 6px 8px; display: none; }
+          background: rgba(0,0,0,.75); border-radius: 6px; padding: 6px 8px; display: none; }
         .msg.on { display: block; }
-        .spin { color: #fff; font-size: 14px; background: rgba(0,0,0,.55); padding: 8px 12px;
-          border-radius: 8px; }
+        .spin { display: flex; flex-direction: column; align-items: center; gap: 10px; color: #fff;
+          font-size: 13px; background: rgba(0,0,0,.55); padding: 14px 18px; border-radius: 10px; }
+        .spin::before { content: ""; width: 28px; height: 28px; border-radius: 50%;
+          border: 3px solid rgba(255,255,255,.3); border-top-color: #fff; animation: rot 0.9s linear infinite; }
+        .ended { display: flex; flex-direction: column; align-items: center; gap: 8px; color: #fff;
+          font-size: 13px; background: rgba(0,0,0,.55); padding: 12px 16px; border-radius: 10px; }
+        .ended button { width: 44px; height: 44px; font-size: 22px; background: rgba(255,255,255,.15); }
+        @keyframes rot { to { transform: rotate(360deg); } }
+        @keyframes blink { 50% { opacity: .25; } }
       </style>
       <ha-card>
         <div class="stage">
           <div class="inner"></div>
           <div class="video"></div>
           <div class="overlay"></div>
+          <div class="badge">LIVE</div>
           <div class="msg"></div>
         </div>
       </ha-card>`;
     this._innerHost = this._root.querySelector(".inner");
     this._videoEl = this._root.querySelector(".video");
     this._overlay = this._root.querySelector(".overlay");
+    this._badge = this._root.querySelector(".badge");
     this._msg = this._root.querySelector(".msg");
     this._render();
   }
@@ -435,22 +459,46 @@ class BirdfyLiveCard extends HTMLElement {
   }
 
   async _showPicture(live) {
-    const card = await this._pictureCard(live);
-    this._innerHost.replaceChildren(card);
-    this._inner = card;
+    if (!live && !this._config.show_preview) {
+      this._inner = undefined;
+      const ph = document.createElement("div");
+      ph.className = "placeholder";
+      ph.innerHTML = `<span><ha-icon icon="mdi:video-off-outline"></ha-icon>Live view off</span>`;
+      this._innerHost.replaceChildren(ph);
+    } else {
+      const card = await this._pictureCard(live);
+      this._innerHost.replaceChildren(card);
+      this._inner = card;
+    }
     this._innerHost.style.display = "";
     this._videoEl.classList.remove("on");
+  }
+
+  // The stream is really playing: hide the photo, show the LIVE badge.
+  _setLive(showVideo = true) {
+    if (showVideo) {
+      this._innerHost.style.display = "none";
+      this._videoEl.classList.add("on");
+    }
+    this._live = true;
+    this._render();
   }
 
   _render() {
     if (!this._root || !this._hass) return;
     const mode = this._mode;
-    if (mode === "idle") {
-      this._showPicture(false);
-      this._overlay.innerHTML = `<button class="play" title="Live">▶</button>`;
+    this._badge.classList.toggle("on", this._live);
+    if (mode === "idle" || mode === "ended") {
+      if (!this._shown) {
+        this._shown = true;
+        this._showPicture(false);
+      }
+      this._overlay.innerHTML = mode === "ended"
+        ? `<div class="ended"><button class="play" title="Restart live view">↻</button><span>${this._endLabel}</span></div>`
+        : `<button class="play" title="Start live view">▶</button>`;
       this._overlay.querySelector(".play").onclick = () => this._start();
-    } else if (mode === "connecting") {
-      this._overlay.innerHTML = `<span class="spin">Connecting…</span>`;
+    } else if (mode === "connecting" || !this._live) {
+      this._overlay.innerHTML = `<div class="spin">Connecting…</div>`;
     } else {
       this._overlay.innerHTML = `<button class="stop" title="Stop">■</button>`;
       this._overlay.querySelector(".stop").onclick = () => this._stop();
@@ -465,6 +513,7 @@ class BirdfyLiveCard extends HTMLElement {
   async _start() {
     this._message("");
     this._mode = "connecting";
+    this._live = false;
     this._render();
     try {
       const info = await this._hass.callWS({
@@ -478,14 +527,18 @@ class BirdfyLiveCard extends HTMLElement {
         await this._startVicohome(info);
       } else {
         this._mode = "relay";
+        this._shown = false;
         await this._showPicture(true);
+        this._setLive(false);
       }
       this._render();
       clearTimeout(this._timer);
-      this._timer = setTimeout(() => this._stop(), MAX_SESSION_MS);
+      this._timer = setTimeout(
+        () => this._end("Live view stopped after 10 minutes to save the battery.", "Stopped"),
+        MAX_SESSION_MS
+      );
     } catch (err) {
-      await this._stop();
-      this._message(`Live view failed: ${(err && (err.message || err.code)) || err}`);
+      await this._end(`Live view failed: ${(err && (err.message || err.code)) || err}`);
     }
   }
 
@@ -499,18 +552,17 @@ class BirdfyLiveCard extends HTMLElement {
       if (mediaType === "audio" && !this._config.audio) return;
       await client.subscribe(user, mediaType);
       if (mediaType === "video" && user.videoTrack) {
-        this._innerHost.style.display = "none";
-        this._videoEl.classList.add("on");
         user.videoTrack.play(this._videoEl, { fit: "contain" });
+        this._setLive();
       } else if (mediaType === "audio" && user.audioTrack) {
         user.audioTrack.play();
       }
     });
     client.on("user-left", () => {
-      if (this._client === client) this._stop().then(() => this._message("The camera ended the live view."));
+      if (this._client === client) this._end("The camera ended the live view.");
     });
     client.on("connection-state-change", (state) => {
-      if (state === "DISCONNECTED" && this._client === client) this._stop();
+      if (state === "DISCONNECTED" && this._client === client) this._end("The live view was interrupted.");
     });
     await client.join(info.app_id, info.channel, info.token || null, null);
   }
@@ -525,15 +577,13 @@ class BirdfyLiveCard extends HTMLElement {
       audio: Boolean(this._config.audio),
       onFail: (message) => {
         if (this._vico !== session) return;
-        this._stop().then(() => this._message(`Live view failed: ${message}`));
+        this._end(this._live ? `The live view was interrupted: ${message}` : `Live view failed: ${message}`);
       },
     });
     this._vico = session;
-    // Show the video once the first frame is decoded; until then keep the photo.
+    // Show the video once the first frame is decoded.
     video.addEventListener("loadeddata", () => {
-      if (this._vico !== session) return;
-      this._innerHost.style.display = "none";
-      this._videoEl.classList.add("on");
+      if (this._vico === session) this._setLive();
     });
     this._videoEl.replaceChildren(video);
     this._connectTimer = setTimeout(() => {
@@ -542,7 +592,27 @@ class BirdfyLiveCard extends HTMLElement {
     await session.start();
   }
 
+  // Stop because of an error or interruption: show what happened and a restart button.
+  async _end(message, label) {
+    this._endLabel = label || (this._live ? "Disconnected" : "Couldn't connect");
+    await this._teardown();
+    this._mode = "ended";
+    this._render();
+    this._message(message);
+  }
+
+  // Stop on request (stop button, page hidden, card removed).
   async _stop() {
+    const wasActive = this._mode !== "idle" && this._mode !== "ended";
+    await this._teardown();
+    if (wasActive || this._mode === "ended") {
+      this._mode = "idle";
+      this._message("");
+      this._render();
+    }
+  }
+
+  async _teardown() {
     clearTimeout(this._timer);
     clearTimeout(this._connectTimer);
     const vico = this._vico;
@@ -558,10 +628,11 @@ class BirdfyLiveCard extends HTMLElement {
       }
     }
     this._videoEl && this._videoEl.replaceChildren();
-    if (this._mode !== "idle") {
-      this._mode = "idle";
-      this._render();
+    if (this._live || this._mode === "relay") {
+      // Back to the photo (or placeholder) after a live session.
+      this._shown = false;
     }
+    this._live = false;
   }
 }
 

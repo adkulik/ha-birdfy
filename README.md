@@ -102,11 +102,14 @@ photo, and live view works in the **Birdfy live card** instead:
 ```yaml
 type: custom:birdfy-live-card
 entity: camera.feeder_live_view
-# audio: true   # optional: also play the camera's sound
+# audio: true          # optional: also play the camera's sound
+# show_preview: false  # optional: neutral placeholder instead of the last visit photo
 ```
 
 The card comes with the integration (no separate install). It shows the last
-visit photo with a play button; on play it uses Home Assistant's stream for
+visit photo (or, with `show_preview: false`, a neutral placeholder) with a play
+button, a spinner while connecting, a red **LIVE** badge while streaming, and a
+restart button if the stream is interrupted; on play it uses Home Assistant's stream for
 relay cameras, and for Agora cameras it joins the Agora channel in your browser
 with the [Agora Web SDK](https://www.npmjs.com/package/agora-rtc-sdk-ng) (MIT,
 loaded from jsDelivr only when needed), like the Birdfy web app does. VicoHome
