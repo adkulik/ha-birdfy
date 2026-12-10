@@ -51,7 +51,8 @@ AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
 DUAL_LENS_PRODUCTS = frozenset({"N11"})  # Birdfy Feeder 2 Pro
 SINGLE_LENS_PRODUCTS = frozenset({"O32", "O01"})  # Birdfy Feeder (original), Bamboo Mini
 # Product codes whose status and live view run on the VicoHome (Addx) cloud
-# instead of AWS IoT and the Birdfy relay/Agora.
+# instead of AWS IoT and the Birdfy relay/Agora. Other models are detected by
+# the device's "onAddx" flag (e.g. the Birdfy Feeder L14).
 VICOHOME_PRODUCTS = frozenset({"O01"})  # Birdfy Feeder Bamboo Mini
 
 # Birdfy serves the same API under two domains. The integration uses nvts.co
@@ -245,8 +246,12 @@ class BirdfyDevice:
     @property
     def is_vicohome(self) -> bool:
         """True for cameras on the VicoHome (Addx) cloud, like the Bamboo Mini."""
-        return self.vicohome_serial is not None and (
-            self.product_code in VICOHOME_PRODUCTS or not self.iot_endpoint
+        if self.vicohome_serial is None:
+            return False
+        return (
+            self.raw.get("onAddx") is True
+            or self.product_code in VICOHOME_PRODUCTS
+            or not self.iot_endpoint
         )
 
     @property
@@ -727,7 +732,12 @@ class BirdfyApi:
         VicoHome cameras report it through the VicoHome cloud instead.
         """
         if device.is_vicohome:
-            return await self._async_vicohome_status(device)
+            try:
+                return await self._async_vicohome_status(device)
+            except BirdfyError as err:
+                if not (device.raw.get("onIot", True) and device.iot_endpoint and device.group_id):
+                    raise
+                _LOGGER.debug("VicoHome status failed (%s), trying AWS IoT", err)
         if not device.has_status:
             raise BirdfyError("This camera does not report its status")
         keys = await self._async_iot_credentials(str(device.group_id))

@@ -124,10 +124,12 @@ for any Birdfy camera.
 |---|---|---|---|
 | Birdfy Feeder 2 Pro (dual lens) | `N11` | ✅ | ✅ both lenses, built-in player and card |
 | Birdfy Feeder (original) | `O32` | ✅ | ✅ Birdfy live card (Agora) |
-| Birdfy Feeder Bamboo Mini | `O01` | ✅ (no charging state or battery temperature) | 🧪 Birdfy live card (VicoHome, experimental) |
+| Birdfy Feeder Bamboo Mini | `O01` | ✅ (no charging state or battery temperature) | ✅ Birdfy live card (VicoHome) |
+| Birdfy Feeder | `L14` | ✅ | 🧪 Birdfy live card (VicoHome, experimental) |
 | Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).
+Cameras with `"onAddx": true` there use the VicoHome path automatically.
 
 ## Security and privacy
 
