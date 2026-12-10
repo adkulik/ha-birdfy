@@ -266,4 +266,33 @@ async def test_vicohome_status_and_ticket():
     api._vico = None
     with _patch.object(BirdfyApi, "_get", AsyncMock(return_value={"token": "T", "endpoint": "https://evil.example"})):
         with pytest.raises(BirdfyError):
+            await api.async_get_status(BirdfyDevice.from_api(
+                {"serialNumber": "S9", "productCode": "O01", "addxSn": "AX9"}))
+
+
+def test_vicohome_detected_by_onaddx():
+    from custom_components.birdfy_connect.api import BirdfyDevice
+
+    l14 = BirdfyDevice.from_api({"serialNumber": "S2", "productCode": "L14", "addxSn": "AX2",
+                                 "onAddx": True, "iotEndpoint": "x.iot", "groupId": 1})
+    assert l14.is_vicohome and l14.has_status
+    n11 = BirdfyDevice.from_api({"serialNumber": "S3", "productCode": "N11", "addxSn": "AX3",
+                                 "onAddx": False, "iotEndpoint": "x.iot", "groupId": 1})
+    assert not n11.is_vicohome
+    no_sn = BirdfyDevice.from_api({"serialNumber": "S4", "productCode": "L14", "onAddx": True})
+    assert not no_sn.is_vicohome
+
+
+async def test_vicohome_status_falls_back_to_iot():
+    from unittest.mock import AsyncMock, patch as _patch
+    from custom_components.birdfy_connect.api import BirdfyDevice, BirdfyError, BirdfyStatus
+
+    dev = BirdfyDevice.from_api({"serialNumber": "S2", "productCode": "L14", "addxSn": "AX2",
+                                 "onAddx": True, "iotEndpoint": "x.iot", "groupId": 1})
+    api = BirdfyApi.__new__(BirdfyApi)
+    shadow = BirdfyStatus(battery=50)
+    with _patch.object(BirdfyApi, "_async_vicohome_status", AsyncMock(side_effect=BirdfyError("x"))), \
+         _patch.object(BirdfyApi, "_async_iot_credentials", AsyncMock(side_effect=BirdfyError("iot"))) as iot:
+        with pytest.raises(BirdfyError, match="iot"):
             await api.async_get_status(dev)
+        assert iot.await_count == 1  # tried AWS IoT after VicoHome failed
