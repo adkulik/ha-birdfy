@@ -165,6 +165,14 @@ class VicoSession {
     this.remoteSet = false;
     this.chain = Promise.resolve();
     this.timers = [];
+    this.t0 = Date.now();
+  }
+
+  // Diagnostics for the browser console: event names, message types, field
+  // names and codes only; never tokens, SDP, candidates or addresses.
+  log(event, info) {
+    const secs = ((Date.now() - this.t0) / 1000).toFixed(1);
+    console.info(`[Birdfy VicoHome] +${secs}s ${event}`, info === undefined ? "" : JSON.stringify(info));
   }
 
   fail(message) {
@@ -196,6 +204,7 @@ class VicoSession {
     const silence = dest.stream.getAudioTracks()[0];
     this.ctx.resume().catch(() => {});
 
+    this.log("start", { iceServers: iceServers.length, ticketFields: Object.keys(t).sort() });
     const pc = (this.pc = new RTCPeerConnection({ iceServers }));
     const audio = pc.addTransceiver("audio", { direction: "sendrecv" });
     await audio.sender.replaceTrack(silence);
@@ -218,6 +227,7 @@ class VicoSession {
     this.video.srcObject = stream;
     this.video.muted = !this.audio;
     pc.ontrack = (e) => {
+      this.log("track", { kind: e.track.kind });
       stream.addTrack(e.track);
       this.video.play().catch(() => {});
     };
@@ -227,7 +237,9 @@ class VicoSession {
       if (this.offerSent) this.send("ICE_CANDIDATE", c);
       else this.pendingLocal.push(c);
     };
+    pc.oniceconnectionstatechange = () => this.log("ice", { state: pc.iceConnectionState });
     pc.onconnectionstatechange = () => {
+      this.log("peer connection", { state: pc.connectionState });
       if (pc.connectionState === "failed") this.fail("The connection to the camera failed");
     };
 
@@ -243,7 +255,12 @@ class VicoSession {
         ...extra,
       }, ++this.seq));
     };
+    dc.onmessage = (e) => this.log("data channel reply", {
+      bytes: typeof e.data === "string" ? e.data.length : e.data.byteLength,
+    });
+    dc.onclose = () => this.log("data channel closed");
     dc.onopen = () => {
+      this.log("data channel open");
       this.timers.push(setTimeout(() => dcSend("dataChannelConnected", { channelID: 1 }), 400));
       this.timers.push(setTimeout(
         () => dcSend("startLive", { targetId: String(t.groupId), size: "640x360", resolution: "auto" }),
@@ -252,14 +269,19 @@ class VicoSession {
     };
 
     const ws = (this.ws = new WebSocket(url));
+    ws.onopen = () => this.log("signaling open; waiting for the camera (PEER_IN)");
     ws.onmessage = (e) => {
       if (typeof e.data !== "string") return;
       this.chain = this.chain
         .then(() => this.onSignal(e.data))
         .catch((err) => this.fail(`Signaling failed: ${err.message || err.name}`));
     };
-    ws.onerror = () => this.fail("Could not reach the VicoHome signaling server");
+    ws.onerror = () => {
+      this.log("signaling error");
+      this.fail("Could not reach the VicoHome signaling server");
+    };
     ws.onclose = (e) => {
+      this.log("signaling closed", { code: e.code, clean: e.wasClean, reason: Boolean(e.reason), live: Boolean(this.video.videoWidth) });
       if (!this.closed && !this.video.videoWidth) this.fail(`The signaling server closed the connection (${e.code})`);
     };
   }
@@ -291,6 +313,14 @@ class VicoSession {
     }
     if (!msg || typeof msg !== "object") return;
     const type = msg.messageType;
+    const word = (v) => (typeof v === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(v) ? v : undefined);
+    const code = (v) => (typeof v === "number" ? v : undefined);
+    this.log("received", {
+      messageType: word(type),
+      method: word(msg.method),
+      code: code(msg.code) ?? code(msg.status) ?? code(msg.result),
+      keys: Object.keys(msg).map(word).filter(Boolean),
+    });
     if (type === "PEER_IN") {
       let peer = {};
       try {
@@ -302,7 +332,9 @@ class VicoSession {
       const ids = [peer.clientId, peer.peerId, peer.id, peer.serialNumber, peer.senderClientId]
         .filter((v) => v !== undefined && v !== null)
         .map(String);
-      if ((String(msg.senderClientId ?? "") === camera || ids.includes(camera)) && !this.offerStarted) {
+      const match = String(msg.senderClientId ?? "") === camera || ids.includes(camera);
+      this.log("peer in", { cameraMatch: match, payloadKeys: Object.keys(peer).map(word).filter(Boolean) });
+      if (match && !this.offerStarted) {
         await this.sendOffer();
       }
       return;
@@ -315,6 +347,7 @@ class VicoSession {
     } else if (type === "SDP_ANSWER" && this.pc.signalingState === "have-local-offer") {
       const answer = unb64json(msg.messagePayload);
       await this.pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+      this.log("answer accepted");
       this.remoteSet = true;
       for (const c of this.pendingRemote) await this.pc.addIceCandidate(c).catch(() => {});
       this.pendingRemote = [];
@@ -328,12 +361,14 @@ class VicoSession {
     if (this.closed) return;
     this.send("SDP_OFFER", { type: "offer", sdp: this.pc.localDescription.sdp });
     this.offerSent = true;
+    this.log("offer sent", { candidates: this.pendingLocal.length });
     for (const c of this.pendingLocal) this.send("ICE_CANDIDATE", c);
     this.pendingLocal = [];
   }
 
   close() {
     if (this.closed) return;
+    this.log("closing");
     this.closed = true;
     this.timers.forEach(clearTimeout);
     for (const close of [() => this.dc?.close(), () => this.pc?.close(), () => this.ws?.close(), () => this.ctx?.close()]) {

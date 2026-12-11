@@ -880,6 +880,20 @@ class BirdfyApi:
         )
         # Field names and types only, never values.
         _LOGGER.debug("VicoHome ticket fields: %s", _shape(data))
+        # Timing and limit settings only (plain numbers, no ids or tokens).
+        _LOGGER.debug(
+            "VicoHome ticket settings: %s",
+            {
+                k: data.get(k)
+                for k in (
+                    "signalPingInterval",
+                    "maxAllocationLimit",
+                    "appStopLiveTimeout",
+                    "deviceSleepTimeout",
+                )
+                if type(data.get(k)) is int
+            },
+        )
         ticket = {k: data[k] for k in VICOHOME_TICKET_FIELDS if k in data}
         if not ticket.get("signalServer") or not ticket.get("iceServer"):
             raise BirdfyLiveError("No WebRTC ticket in the VicoHome response")
