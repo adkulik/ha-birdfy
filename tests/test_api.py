@@ -262,7 +262,7 @@ async def test_vicohome_status_and_ticket():
         with _patch("custom_components.birdfy_connect.api.asyncio.sleep", AsyncMock()):
             ticket = await api.async_vicohome_ticket(dev)
         assert calls[-2][0].endswith("/device/wakeupDevice")
-        assert calls[-1][1]["supportUnlimitedWebsocket"] is True
+        assert "supportUnlimitedWebsocket" not in calls[-1][1]
         assert "secretStuff" not in ticket and ticket["groupId"] == "g"
         assert token.await_count == 2  # cached token reused
         assert calls[-1][1]["verifyDormancyStatus"] is True
