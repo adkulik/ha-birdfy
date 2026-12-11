@@ -151,6 +151,20 @@ function vicoPacket(obj, seq) {
   return buf.buffer;
 }
 
+// Candidate type and protocol only (never the address), for diagnostics.
+function vicoCandKind(c) {
+  const text = String(c?.candidate || "");
+  const typ = (text.match(/ typ (\w+)/) || [])[1] || "?";
+  const proto = (text.split(" ")[2] || "?").toLowerCase();
+  return `${typ}/${proto}`;
+}
+
+function vicoCount(list) {
+  const out = {};
+  for (const c of list) out[vicoCandKind(c)] = (out[vicoCandKind(c)] || 0) + 1;
+  return out;
+}
+
 class VicoSession {
   constructor(ticket, video, { audio, onFail }) {
     this.t = ticket;
@@ -204,7 +218,14 @@ class VicoSession {
     const silence = dest.stream.getAudioTracks()[0];
     this.ctx.resume().catch(() => {});
 
-    this.log("start", { iceServers: iceServers.length, ticketFields: Object.keys(t).sort() });
+    this.log("start", {
+      iceServers: iceServers.map((s) => {
+        const u = String(Array.isArray(s.urls) ? s.urls[0] : s.urls || "");
+        return `${u.split(":")[0]}${u.includes("transport=") ? "?" + u.split("transport=")[1] : ""}`;
+      }),
+      ticketFields: Object.keys(t).sort(),
+    });
+    this.localCands = [];
     const pc = (this.pc = new RTCPeerConnection({ iceServers }));
     const audio = pc.addTransceiver("audio", { direction: "sendrecv" });
     await audio.sender.replaceTrack(silence);
@@ -232,14 +253,22 @@ class VicoSession {
       this.video.play().catch(() => {});
     };
     pc.onicecandidate = (e) => {
-      if (!e.candidate) return;
+      if (!e.candidate) {
+        this.log("local candidates gathered", vicoCount(this.localCands));
+        return;
+      }
       const c = e.candidate.toJSON();
-      if (this.offerSent) this.send("ICE_CANDIDATE", c);
-      else this.pendingLocal.push(c);
+      this.localCands.push(c);
+      if (this.offerSent) {
+        this.send("ICE_CANDIDATE", c);
+        this.log("local candidate sent", { kind: vicoCandKind(c) });
+      } else this.pendingLocal.push(c);
     };
+    pc.onicegatheringstatechange = () => this.log("gathering", { state: pc.iceGatheringState });
     pc.oniceconnectionstatechange = () => this.log("ice", { state: pc.iceConnectionState });
     pc.onconnectionstatechange = () => {
       this.log("peer connection", { state: pc.connectionState });
+      if (pc.connectionState === "connected") this.logSelectedPair();
       if (pc.connectionState === "failed") this.fail("The connection to the camera failed");
     };
 
@@ -267,6 +296,11 @@ class VicoSession {
         800
       ));
     };
+
+    // Start gathering candidates now, so the offer can carry them when the
+    // camera joins (some cameras don't handle trickled candidates well).
+    this.offerReady = this.prepareOffer();
+    this.offerReady.catch(() => {}); // reported when the offer is sent
 
     const ws = (this.ws = new WebSocket(url));
     ws.onopen = () => this.log("signaling open; waiting for the camera (PEER_IN)");
@@ -342,6 +376,7 @@ class VicoSession {
     if (typeof msg.messagePayload !== "string") return;
     if (type === "ICE_CANDIDATE") {
       const cand = unb64json(msg.messagePayload);
+      this.log("remote candidate", { kind: vicoCandKind(cand) });
       if (this.remoteSet) await this.pc.addIceCandidate(cand).catch(() => {});
       else this.pendingRemote.push(cand);
     } else if (type === "SDP_ANSWER" && this.pc.signalingState === "have-local-offer") {
@@ -354,22 +389,62 @@ class VicoSession {
     }
   }
 
-  async sendOffer() {
-    this.offerStarted = true;
+  async prepareOffer() {
     const offer = await this.pc.createOffer();
     await this.pc.setLocalDescription({ type: "offer", sdp: vicoFilterOffer(offer.sdp) });
+  }
+
+  async sendOffer() {
+    this.offerStarted = true;
+    await this.offerReady;
+    // Give gathering up to 2.5 s so the offer includes the candidates.
+    if (this.pc.iceGatheringState !== "complete") {
+      await new Promise((resolve) => {
+        const done = () => this.pc.iceGatheringState === "complete" && resolve();
+        this.pc.addEventListener("icegatheringstatechange", done);
+        this.timers.push(setTimeout(resolve, 2500));
+      });
+    }
     if (this.closed) return;
     this.send("SDP_OFFER", { type: "offer", sdp: this.pc.localDescription.sdp });
     this.offerSent = true;
-    this.log("offer sent", { candidates: this.pendingLocal.length });
+    this.log("offer sent", { inOffer: vicoCount(this.pendingLocal) });
     for (const c of this.pendingLocal) this.send("ICE_CANDIDATE", c);
     this.pendingLocal = [];
+    // The Birdfy web app repeats a candidate every signalPingInterval seconds
+    // as a keep-alive while the session runs; do the same.
+    const every = Number(this.t.signalPingInterval);
+    if (Number.isFinite(every) && every >= 1 && every <= 60) {
+      this.keepAlive = setInterval(() => {
+        if (this.localCands[0]) this.send("ICE_CANDIDATE", this.localCands[0]);
+      }, every * 1000);
+      this.log("keep-alive", { seconds: every });
+    }
+  }
+
+  async logSelectedPair() {
+    try {
+      const stats = await this.pc.getStats();
+      let pair;
+      stats.forEach((r) => {
+        if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r;
+      });
+      if (!pair) return;
+      const kind = (id) => {
+        const c = stats.get(id);
+        return c ? `${c.candidateType}/${c.protocol}` : "?";
+      };
+      this.log("selected pair", { local: kind(pair.localCandidateId), remote: kind(pair.remoteCandidateId) });
+    } catch (e) {
+      /* stats are optional */
+    }
   }
 
   close() {
     if (this.closed) return;
     this.log("closing");
     this.closed = true;
+    clearInterval(this.keepAlive);
     this.timers.forEach(clearTimeout);
     for (const close of [() => this.dc?.close(), () => this.pc?.close(), () => this.ws?.close(), () => this.ctx?.close()]) {
       try {
