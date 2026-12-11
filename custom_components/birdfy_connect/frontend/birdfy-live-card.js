@@ -198,11 +198,23 @@ class VicoSession {
   async start() {
     const t = this.t;
     const url = vicoSignalingUrl(t);
-    const iceServers = (t.iceServer || []).map((s) => ({
-      urls: s.url || s.urls,
-      username: s.username,
-      credential: s.credential,
-    }));
+    // The ticket gives each TURN server's IP address next to its URL. Offer
+    // both: the host name in the URL may not resolve on every network.
+    const iceServers = [];
+    for (const s of t.iceServer || []) {
+      const urls = [].concat(s.url || s.urls || []).map(String);
+      const entry = { username: s.username, credential: s.credential };
+      const ip = typeof s.ipAddress === "string" && /^\d{1,3}(\.\d{1,3}){3}$/.test(s.ipAddress) ? s.ipAddress : null;
+      const withIp = ip
+        ? urls.map((u) => u.replace(/^(turns?|stuns?):(\[[^\]]+\]|[^:?]+)/, `$1:${ip}`)).filter((u) => !urls.includes(u))
+        : [];
+      // Also try TURN over TCP, for networks that block UDP to the relay.
+      const tcp = urls
+        .filter((u) => /^turn:/.test(u) && !u.includes("transport="))
+        .map((u) => `${u}?transport=tcp`);
+      iceServers.push({ ...entry, urls: [...urls, ...withIp, ...tcp] });
+      this.ipVariants = (this.ipVariants || 0) + withIp.length;
+    }
     if (!iceServers.length) throw new Error("Live ticket has no ICE servers");
     this.sid = `web-${t.id}-${Date.now()}`;
 
@@ -219,10 +231,10 @@ class VicoSession {
     this.ctx.resume().catch(() => {});
 
     this.log("start", {
-      iceServers: iceServers.map((s) => {
-        const u = String(Array.isArray(s.urls) ? s.urls[0] : s.urls || "");
-        return `${u.split(":")[0]}${u.includes("transport=") ? "?" + u.split("transport=")[1] : ""}`;
-      }),
+      iceServers: iceServers.flatMap((s) => s.urls).map(
+        (u) => `${u.split(":")[0]}${u.includes("transport=") ? "?" + u.split("transport=")[1] : ""}`
+      ),
+      ipVariants: this.ipVariants || 0,
       ticketFields: Object.keys(t).sort(),
     });
     this.localCands = [];
@@ -263,6 +275,20 @@ class VicoSession {
         this.send("ICE_CANDIDATE", c);
         this.log("local candidate sent", { kind: vicoCandKind(c) });
       } else this.pendingLocal.push(c);
+    };
+    const seenErrors = new Set();
+    pc.onicecandidateerror = (e) => {
+      const info = {
+        code: e.errorCode,
+        text: String(e.errorText || "").slice(0, 80),
+        server: String(e.url || "").split(":")[0],
+        byIp: Boolean(e.url && /:(\d{1,3}\.){3}\d{1,3}/.test(e.url)),
+        tcp: String(e.url || "").includes("transport=tcp"),
+      };
+      const key = JSON.stringify(info);
+      if (seenErrors.has(key)) return; // once per kind, not per network interface
+      seenErrors.add(key);
+      this.log("candidate error", info);
     };
     pc.onicegatheringstatechange = () => this.log("gathering", { state: pc.iceGatheringState });
     pc.oniceconnectionstatechange = () => this.log("ice", { state: pc.iceConnectionState });
