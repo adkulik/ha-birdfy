@@ -13,6 +13,7 @@ Security notes:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import asyncio
 import hashlib
 import hmac
 import json
@@ -70,6 +71,7 @@ STS_REFRESH_MARGIN = 300  # seconds before expiry
 # session is exchanged for a VicoHome token, like the Birdfy web app does.
 VICOHOME_HOST_SUFFIX = ".vicohome.io"
 VICOHOME_TOKEN_LIFETIME = 1800  # seconds to reuse an exchanged token
+VICOHOME_WAKE_DELAY = 1.2  # seconds to let a camera wake up before the ticket
 VICOHOME_APP = {
     "bundle": "com.netviewtech.mynetvue",
     "channelId": 1000,
@@ -861,8 +863,18 @@ class BirdfyApi:
 
     async def async_vicohome_ticket(self, device: BirdfyDevice) -> dict[str, Any]:
         """Short-lived WebRTC ticket for the live card (never stored or logged)."""
+        # Battery cameras fall asleep between sessions; wake the camera first,
+        # like the VicoHome apps do, or the signaling server hangs up.
+        try:
+            await self._async_vicohome_request(device, "/device/wakeupDevice")
+        except BirdfyError as err:
+            _LOGGER.debug("VicoHome wake-up failed: %s", err)
+        else:
+            await asyncio.sleep(VICOHOME_WAKE_DELAY)
         data = await self._async_vicohome_request(
-            device, "/device/getWebrtcTicket", {"verifyDormancyStatus": True}
+            device,
+            "/device/getWebrtcTicket",
+            {"verifyDormancyStatus": True, "supportUnlimitedWebsocket": True},
         )
         ticket = {k: data[k] for k in VICOHOME_TICKET_FIELDS if k in data}
         if not ticket.get("signalServer") or not ticket.get("iceServer"):

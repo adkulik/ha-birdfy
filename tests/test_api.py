@@ -239,6 +239,7 @@ async def test_vicohome_status_and_ticket():
     replies = [
         _Resp(200, {"result": -1}),  # first token rejected -> new token, retry
         _Resp(200, {"result": 0, "data": {"batteryLevel": 87, "signalStrength": -61, "online": 1}}),
+        _Resp(200, {"result": 0, "data": {}}),  # wakeupDevice
         _Resp(200, {"result": 0, "data": {
             "signalServer": "wss://sig.smartvideogo.com", "iceServer": [{"url": "turn:t"}],
             "groupId": "g", "id": "v", "traceId": "tr", "time": 1, "sign": "sign=a&accessToken=b",
@@ -258,7 +259,10 @@ async def test_vicohome_status_and_ticket():
         url, body, headers = calls[-1]
         assert url == "https://api-us.vicohome.io/device/selectsingledevice"
         assert body["serialNumber"] == "AX9" and headers["Authorization"] == "Bearer T"
-        ticket = await api.async_vicohome_ticket(dev)
+        with _patch("custom_components.birdfy_connect.api.asyncio.sleep", AsyncMock()):
+            ticket = await api.async_vicohome_ticket(dev)
+        assert calls[-2][0].endswith("/device/wakeupDevice")
+        assert calls[-1][1]["supportUnlimitedWebsocket"] is True
         assert "secretStuff" not in ticket and ticket["groupId"] == "g"
         assert token.await_count == 2  # cached token reused
         assert calls[-1][1]["verifyDormancyStatus"] is True
