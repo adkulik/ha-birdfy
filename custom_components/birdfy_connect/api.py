@@ -831,8 +831,9 @@ class BirdfyApi:
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
                 raise BirdfyError(f"VicoHome request failed: {type(err).__name__}") from err
             ok = status == 200 and isinstance(data, dict) and data.get("result") == 0
-            if ok and isinstance(data.get("data"), dict):
-                return data["data"]
+            if ok:
+                # Some calls (e.g. wakeupDevice) answer without a data object.
+                return data["data"] if isinstance(data.get("data"), dict) else {}
             _LOGGER.debug(
                 "VicoHome %s not usable: HTTP %s, result=%s",
                 path,
@@ -870,15 +871,17 @@ class BirdfyApi:
         except BirdfyError as err:
             _LOGGER.debug("VicoHome wake-up failed: %s", err)
         else:
+            _LOGGER.debug("VicoHome wake-up sent to %s", device.name)
             await asyncio.sleep(VICOHOME_WAKE_DELAY)
+        # The ticket must be the classic one: with "supportUnlimitedWebsocket"
+        # VicoHome answers with a ticket for a different signaling protocol.
         data = await self._async_vicohome_request(
-            device,
-            "/device/getWebrtcTicket",
-            {"verifyDormancyStatus": True, "supportUnlimitedWebsocket": True},
+            device, "/device/getWebrtcTicket", {"verifyDormancyStatus": True}
         )
+        # Field names and types only, never values.
+        _LOGGER.debug("VicoHome ticket fields: %s", _shape(data))
         ticket = {k: data[k] for k in VICOHOME_TICKET_FIELDS if k in data}
         if not ticket.get("signalServer") or not ticket.get("iceServer"):
-            _LOGGER.debug("VicoHome ticket shape: %s", _shape(data))
             raise BirdfyLiveError("No WebRTC ticket in the VicoHome response")
         return ticket
 
