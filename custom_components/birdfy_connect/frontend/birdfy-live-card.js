@@ -271,10 +271,7 @@ class VicoSession {
       }
       const c = e.candidate.toJSON();
       this.localCands.push(c);
-      if (this.offerSent) {
-        this.send("ICE_CANDIDATE", c);
-        this.log("local candidate sent", { kind: vicoCandKind(c) });
-      } else this.pendingLocal.push(c);
+      if (this.remoteSet) this.sendCandidate(c, "local candidate sent");
     };
     const seenErrors = new Set();
     pc.onicecandidateerror = (e) => {
@@ -399,7 +396,7 @@ class VicoSession {
       } else if (match && this.offerSent && !this.remoteSet && (this.resends || 0) < 3) {
         // The camera left and came back before answering: offer again.
         this.resends = (this.resends || 0) + 1;
-        this.sendOfferAndCandidates("offer re-sent", { attempt: this.resends });
+        this.sendPlainOffer("offer re-sent", { attempt: this.resends });
       }
       return;
     }
@@ -416,6 +413,11 @@ class VicoSession {
       this.remoteSet = true;
       for (const c of this.pendingRemote) await this.pc.addIceCandidate(c).catch(() => {});
       this.pendingRemote = [];
+      // Only now send our candidates: the camera never answers when they
+      // arrive together with the offer.
+      for (const c of this.localCands) this.sendCandidate(c);
+      this.log("candidates sent after answer", vicoCount(this.sentCands));
+      this.startKeepAlive();
     }
   }
 
@@ -429,30 +431,42 @@ class VicoSession {
     await this.offerReady;
     if (this.closed) return;
     this.offerSent = true;
-    this.pendingLocal = [];
-    this.sendOfferAndCandidates("offer sent");
-    // The Birdfy web app repeats a candidate every signalPingInterval seconds
-    // as a keep-alive while the session runs; do the same.
-    const every = Number(this.t.signalPingInterval);
-    if (Number.isFinite(every) && every >= 1 && every <= 60) {
-      this.keepAlive = setInterval(() => {
-        if (this.localCands[0]) this.send("ICE_CANDIDATE", this.localCands[0]);
-      }, every * 1000);
-      this.log("keep-alive", { seconds: every });
-    }
+    this.sendPlainOffer("offer sent");
   }
 
-  // The offer goes out without candidates: a large offer (many relay
-  // candidates) makes the camera drop out. The candidates follow one by one,
-  // as the camera sends its own.
-  sendOfferAndCandidates(event, extra = {}) {
+  // The offer goes out without candidates; they follow after the camera's
+  // answer (see onSignal).
+  sendPlainOffer(event, extra = {}) {
     const sdp = this.pc.localDescription.sdp
       .split(/\r?\n/)
       .filter((l) => !l.startsWith("a=candidate:") && l !== "a=end-of-candidates")
       .join("\r\n");
     this.send("SDP_OFFER", { type: "offer", sdp });
-    for (const c of this.localCands) this.send("ICE_CANDIDATE", c);
-    this.log(event, { ...extra, candidates: vicoCount(this.localCands) });
+    this.log(event, { ...extra, gathered: vicoCount(this.localCands) });
+  }
+
+  // Send a few candidates of each kind: all host, up to 2 server-reflexive
+  // and 2 relay (the first ones gathered). A long list makes the camera give up.
+  sendCandidate(c, event) {
+    this.sentCands = this.sentCands || [];
+    const kind = vicoCandKind(c);
+    const typ = kind.split("/")[0];
+    const limit = { srflx: 2, relay: 2 }[typ];
+    if (limit !== undefined && this.sentCands.filter((x) => vicoCandKind(x).startsWith(typ + "/")).length >= limit) return;
+    this.sentCands.push(c);
+    this.send("ICE_CANDIDATE", c);
+    if (event) this.log(event, { kind });
+  }
+
+  // The Birdfy web app repeats a candidate every signalPingInterval seconds
+  // as a keep-alive while the session runs; do the same.
+  startKeepAlive() {
+    const every = Number(this.t.signalPingInterval);
+    if (this.keepAlive || !Number.isFinite(every) || every < 1 || every > 60) return;
+    this.keepAlive = setInterval(() => {
+      if (this.sentCands?.[0]) this.send("ICE_CANDIDATE", this.sentCands[0]);
+    }, every * 1000);
+    this.log("keep-alive", { seconds: every });
   }
 
   async logSelectedPair() {
