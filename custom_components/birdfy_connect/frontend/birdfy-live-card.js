@@ -396,6 +396,10 @@ class VicoSession {
       this.log("peer in", { cameraMatch: match, payloadKeys: Object.keys(peer).map(word).filter(Boolean) });
       if (match && !this.offerStarted) {
         await this.sendOffer();
+      } else if (match && this.offerSent && !this.remoteSet && (this.resends || 0) < 3) {
+        // The camera left and came back before answering: offer again.
+        this.resends = (this.resends || 0) + 1;
+        this.sendOfferAndCandidates("offer re-sent", { attempt: this.resends });
       }
       return;
     }
@@ -423,20 +427,10 @@ class VicoSession {
   async sendOffer() {
     this.offerStarted = true;
     await this.offerReady;
-    // Give gathering up to 2.5 s so the offer includes the candidates.
-    if (this.pc.iceGatheringState !== "complete") {
-      await new Promise((resolve) => {
-        const done = () => this.pc.iceGatheringState === "complete" && resolve();
-        this.pc.addEventListener("icegatheringstatechange", done);
-        this.timers.push(setTimeout(resolve, 2500));
-      });
-    }
     if (this.closed) return;
-    this.send("SDP_OFFER", { type: "offer", sdp: this.pc.localDescription.sdp });
     this.offerSent = true;
-    this.log("offer sent", { inOffer: vicoCount(this.pendingLocal) });
-    for (const c of this.pendingLocal) this.send("ICE_CANDIDATE", c);
     this.pendingLocal = [];
+    this.sendOfferAndCandidates("offer sent");
     // The Birdfy web app repeats a candidate every signalPingInterval seconds
     // as a keep-alive while the session runs; do the same.
     const every = Number(this.t.signalPingInterval);
@@ -446,6 +440,19 @@ class VicoSession {
       }, every * 1000);
       this.log("keep-alive", { seconds: every });
     }
+  }
+
+  // The offer goes out without candidates: a large offer (many relay
+  // candidates) makes the camera drop out. The candidates follow one by one,
+  // as the camera sends its own.
+  sendOfferAndCandidates(event, extra = {}) {
+    const sdp = this.pc.localDescription.sdp
+      .split(/\r?\n/)
+      .filter((l) => !l.startsWith("a=candidate:") && l !== "a=end-of-candidates")
+      .join("\r\n");
+    this.send("SDP_OFFER", { type: "offer", sdp });
+    for (const c of this.localCands) this.send("ICE_CANDIDATE", c);
+    this.log(event, { ...extra, candidates: vicoCount(this.localCands) });
   }
 
   async logSelectedPair() {
