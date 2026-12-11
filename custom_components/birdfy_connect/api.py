@@ -93,6 +93,7 @@ VICOHOME_TICKET_FIELDS = (
     "sign",
     "role",
     "kissTarget",
+    "signalPingInterval",
 )
 
 
