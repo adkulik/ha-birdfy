@@ -120,6 +120,15 @@ VicoHome's own servers; the card sends silence as its audio track and never
 uses your microphone. The card works for relay cameras too, so you can use it
 for any Birdfy camera.
 
+**Tips:**
+- Put the Birdfy live card **directly on the dashboard** (or in a built-in grid
+  or stack card), not inside another custom card such as `custom:button-card`.
+  A card nested that way only gets Home Assistant's state once and stays black.
+- On some accounts a camera (or one lens, e.g. the Cam 2 Pro's main lens) is
+  only offered over Agora. Home Assistant's own more-info/live dialog then shows
+  "Disconnected"; use the Birdfy live card for that camera, which switches to
+  Agora by itself.
+
 ### Supported models
 
 | Model | Product code | Visits, photos, videos, battery | Live view |
