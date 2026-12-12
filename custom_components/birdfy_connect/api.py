@@ -654,11 +654,8 @@ class BirdfyApi:
         events.sort(key=lambda e: e.timestamp, reverse=True)
         return events
 
-    async def async_get_event_picture(self, serial: str, event: BirdfyEvent) -> bytes | None:
-        """Download the main photo of one event.
-
-        The temporary download link is used once and never stored or logged.
-        """
+    async def async_get_event_picture_url(self, serial: str, event: BirdfyEvent) -> str | None:
+        """A fresh, short-lived link to the main photo of one event (never stored)."""
         data = await self._request(
             "POST",
             f"{CENTRAL_API}/event/downloadLink",
@@ -666,17 +663,27 @@ class BirdfyApi:
         )
         data = _unwrap(data) if isinstance(data, dict) else data
         items = data.get("eventList") if isinstance(data, dict) else None
-        urls: list[str] = []
         for item in items or []:
             if isinstance(item, dict) and str(item.get("alarmId")) == event.alarm_id:
                 urls = [u for u in item.get("picList") or [] if isinstance(u, str)]
-        if not urls:
-            _LOGGER.debug(
-                "No photo link for event %s; response keys: %s",
-                event.alarm_id,
-                sorted(data.keys()) if isinstance(data, dict) else type(data).__name__,
-            )
+                if urls:
+                    return urls[0]
+        _LOGGER.debug(
+            "No photo link for event %s; response keys: %s",
+            event.alarm_id,
+            sorted(data.keys()) if isinstance(data, dict) else type(data).__name__,
+        )
+        return None
+
+    async def async_get_event_picture(self, serial: str, event: BirdfyEvent) -> bytes | None:
+        """Download the main photo of one event.
+
+        The temporary download link is used once and never stored or logged.
+        """
+        url = await self.async_get_event_picture_url(serial, event)
+        if not url:
             return None
+        urls = [url]
         try:
             async with self._session.get(urls[0], timeout=REQUEST_TIMEOUT) as resp:
                 if resp.status != 200:

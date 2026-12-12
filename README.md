@@ -58,8 +58,9 @@ Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
 Birdfy records a short clip of every visit. The integration does not download
 clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
 
-- **Media browser:** Media → **Birdfy** lists the recent visits of each camera
-  (up to 50); click one to play it.
+- **Media browser:** Media → **Birdfy** → camera → **Videos** or **Photos** lists
+  the recent visits of each camera (up to 50); click one to play the clip or
+  open the photo. Photos are fetched the same way, with a fresh link each time.
 - **`video` attribute** (`media-source://…`): play it on a media player, e.g.
   `media_player.play_media` with `media_content_id: "{{ state_attr('sensor.feeder_last_visitor', 'video') }}"`
   and `media_content_type: video/mp4`.
@@ -108,8 +109,9 @@ entity: camera.feeder_live_view
 
 The card comes with the integration (no separate install). It shows the last
 visit photo (or, with `show_preview: false`, a neutral placeholder) with a play
-button, a spinner while connecting, a red **LIVE** badge while streaming, and a
-restart button if the stream is interrupted; on play it uses Home Assistant's stream for
+button, a spinner while connecting, a red **LIVE** badge once the picture
+actually arrives, and a restart button if the stream is interrupted. If no
+picture arrives within 15 seconds it retries once by itself; on play it uses Home Assistant's stream for
 relay cameras, and for Agora cameras it joins the Agora channel in your browser
 with the [Agora Web SDK](https://www.npmjs.com/package/agora-rtc-sdk-ng) (MIT,
 loaded from jsDelivr only when needed), like the Birdfy web app does. VicoHome

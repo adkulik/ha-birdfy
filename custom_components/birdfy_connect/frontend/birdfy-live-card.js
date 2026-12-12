@@ -22,6 +22,7 @@
 const AGORA_SDK_URL =
   "https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.10/AgoraRTC_N-production.js";
 const MAX_SESSION_MS = 10 * 60 * 1000;
+const RELAY_PICTURE_TIMEOUT_MS = 15000;
 
 let agoraSdk;
 function loadAgora() {
@@ -667,7 +668,8 @@ class BirdfyLiveCard extends HTMLElement {
     this._msg.classList.toggle("on", Boolean(text));
   }
 
-  async _start() {
+  async _start(retry = false) {
+    this._retried = retry;
     this._message("");
     this._mode = "connecting";
     this._live = false;
@@ -686,7 +688,7 @@ class BirdfyLiveCard extends HTMLElement {
         this._mode = "relay";
         this._shown = false;
         await this._showPicture(true);
-        this._setLive(false);
+        this._watchRelay();
       }
       this._render();
       clearTimeout(this._timer);
@@ -697,6 +699,38 @@ class BirdfyLiveCard extends HTMLElement {
     } catch (err) {
       await this._end(`Live view failed: ${(err && (err.message || err.code)) || err}`);
     }
+  }
+
+  // Home Assistant's player gives no event when the picture arrives, so look
+  // for a playing <video> inside it. LIVE shows only once frames come; with no
+  // picture after 15 s, retry once, then report it.
+  _watchRelay() {
+    const started = Date.now();
+    const deepVideos = (root, out = []) => {
+      if (!root) return out;
+      root.querySelectorAll("video").forEach((v) => out.push(v));
+      root.querySelectorAll("*").forEach((e) => e.shadowRoot && deepVideos(e.shadowRoot, out));
+      return out;
+    };
+    clearInterval(this._relayWatch);
+    this._relayWatch = setInterval(() => {
+      if (this._mode !== "relay") return clearInterval(this._relayWatch);
+      const host = this._inner && (this._inner.shadowRoot || this._inner);
+      if (deepVideos(host).some((v) => v.videoWidth > 0 && v.readyState >= 2)) {
+        clearInterval(this._relayWatch);
+        this._setLive(false);
+      } else if (Date.now() - started > RELAY_PICTURE_TIMEOUT_MS) {
+        clearInterval(this._relayWatch);
+        if (!this._retried) {
+          this._teardown().then(() => {
+            this._mode = "idle";
+            this._start(true);
+          });
+        } else {
+          this._end("The camera sent no picture. Try again in a moment.", "Couldn't connect");
+        }
+      }
+    }, 500);
   }
 
   async _startAgora(info) {
@@ -772,6 +806,7 @@ class BirdfyLiveCard extends HTMLElement {
   async _teardown() {
     clearTimeout(this._timer);
     clearTimeout(this._connectTimer);
+    clearInterval(this._relayWatch);
     const vico = this._vico;
     this._vico = undefined;
     if (vico) vico.close();
