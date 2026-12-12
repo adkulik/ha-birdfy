@@ -43,9 +43,11 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
         assert item["dataGroup"] == ["video", "pic"]
         assert item["pictureList"] == ["b:k/1.jpeg", "b:k/2.jpeg"]
         assert item["recordDir"] == "b:rec/"
-        img_url = str(request.url.with_path("/img.jpg"))
+        # Second lens first, then the main photo twice, then the event's 2nd photo.
+        lens2 = str(request.url.with_path("/x/9.jpeg"))
+        main = str(request.url.with_path("/k/1.jpeg"))
         return web.json_response({"eventList": [{"alarmId": item["alarmId"],
-            "picList": [img_url + "?a=1", img_url + "?a=2", str(request.url.with_path("/img2.jpg"))]}]})
+            "picList": [lens2, main + "?a=1", main + "?a=2", str(request.url.with_path("/k/2.jpeg"))]}]})
 
     async def img(request):
         return web.Response(body=b"JPEG")
@@ -76,7 +78,7 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
     app.router.add_get("/v1/devices/v3", devices)
     app.router.add_get("/devices/{sn}/events", events)
     app.router.add_post("/event/downloadLink", download_link)
-    app.router.add_get("/img.jpg", img)
+    app.router.add_get("/k/1.jpeg", img)
     server = await aiohttp_server(app)
     base = str(server.make_url(""))
     monkeypatch.setattr(api_mod, "LOGIN_URL", base + "/login")
@@ -102,9 +104,10 @@ async def test_flow(fake, aiohttp_client_session=None):
         assert fake["logins"] == 2  # re-login after 401
         assert await api.async_get_event_picture("S1", evs[1]) == b"JPEG"
         links = await api.async_get_event_picture_urls("S1", evs[1])
-        assert len(links) == 2 and links[1].endswith("/img2.jpg")  # main photo not repeated
+        # main photo first and not repeated, then the event's own list, then lens 2
+        assert [link.split("?")[0].rsplit("/", 1)[-1] for link in links] == ["1.jpeg", "2.jpeg", "9.jpeg"]
         assert evs[1].picture_count == 2
-        assert (await api.async_get_event_picture_url("S1", evs[1], 1)).endswith("/img2.jpg")
+        assert (await api.async_get_event_picture_url("S1", evs[1], 2)).endswith("/x/9.jpeg")
         assert await api.async_get_event_picture_url("S1", evs[1], 5) is None
         assert await api.async_get_event_video_url("S1", evs[1]) == "https://blob/clip.mp4?sig=x"
 
