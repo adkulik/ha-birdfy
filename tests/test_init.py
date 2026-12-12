@@ -564,3 +564,50 @@ async def test_visits_ws_and_photo_view(hass, hass_ws_client, hass_client):
     finally:
         for x in patches:
             x.stop()
+
+
+async def test_all_photos_of_a_visit(hass, hass_client):
+    from homeassistant.components import media_source
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    multi = ev("v1", "Great Tit", 60)
+    multi.raw["pictureList"] = "k/0.jpeg,k/1.jpeg,k/2.jpeg"
+    single = ev("v2", "Blue Tit", 120)
+    urls = [f"https://blob/v1_{i}.jpg?sig=1" for i in range(3)]
+    patches = api_patch([multi, single]) + [
+        patch(f"{p}.async_get_event_picture_urls", AsyncMock(return_value=urls)),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="multi", data={
+        CONF_EMAIL: "m@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        serial = next(iter(coordinator.states))
+        base = f"media-source://{DOMAIN}/{serial}"
+        photos = await media_source.async_browse_media(hass, f"{base}/photos")
+        first, second = photos.children
+        assert first.can_play and first.can_expand and first.title.endswith("(3 photos)")
+        assert second.can_play and not second.can_expand
+        visit = await media_source.async_browse_media(hass, f"{base}/photo/v1")
+        assert [c.media_content_id for c in visit.children] == [f"{base}/photo/v1/{i}" for i in range(3)]
+        assert visit.children[2].title.endswith("(3/3)")
+        main = await media_source.async_resolve_media(hass, f"{base}/photo/v1", None)
+        assert main.url == urls[0]
+        third = await media_source.async_resolve_media(hass, f"{base}/photo/v1/2", None)
+        assert third.url == urls[2]
+        with pytest.raises(media_source.Unresolvable):
+            await media_source.async_resolve_media(hass, f"{base}/photo/v1/7", None)
+        with pytest.raises(media_source.Unresolvable):
+            await media_source.async_resolve_media(hass, f"{base}/photo/v1/x", None)
+        client = await hass_client()
+        r = await client.get(f"/api/{DOMAIN}/photo/{serial}/v1/1", allow_redirects=False)
+        assert r.status == 302 and r.headers["Location"] == urls[1]
+        r = await client.get(f"/api/{DOMAIN}/photo/{serial}/v1", allow_redirects=False)
+        assert r.status == 302 and r.headers["Location"] == urls[0]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()

@@ -47,3 +47,21 @@ class BirdfyPhotoView(HomeAssistantView):
         except Unresolvable as err:
             return web.Response(status=404, text=str(err))
         raise web.HTTPFound(url)
+
+
+class BirdfyVisitPhotoView(HomeAssistantView):
+    """Redirect to a fresh link of one photo of a visit (n counts from 0)."""
+
+    url = f"/api/{DOMAIN}/photo/{{serial}}/{{alarm_id}}/{{index:[0-9]{{1,2}}}}"
+    name = f"api:{DOMAIN}:visit_photo"
+    requires_auth = True
+
+    async def get(
+        self, request: web.Request, serial: str, alarm_id: str, index: str
+    ) -> web.StreamResponse:
+        hass = request.app[KEY_HASS]
+        try:
+            url = await async_photo_url(hass, serial, alarm_id, int(index))
+        except Unresolvable as err:
+            return web.Response(status=404, text=str(err))
+        raise web.HTTPFound(url)

@@ -61,9 +61,14 @@ clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
 - **Media browser:** Media → **Birdfy** → camera → **Videos** or **Photos** lists
   the recent visits of each camera (up to 50); click one to play the clip or
   open the photo. Photos are fetched the same way, with a fresh link each time.
+  A visit with several photos (marked *"(4 photos)"*) also opens as a folder
+  with all of them, so you can pick the nicest shot.
 - **`video` attribute** (`media-source://…`): play it on a media player, e.g.
   `media_player.play_media` with `media_content_id: "{{ state_attr('sensor.feeder_last_visitor', 'video') }}"`
   and `media_content_type: video/mp4`.
+- **Photo links:** `/api/birdfy_connect/photo/<serial>/<alarm_id>` (main photo)
+  and `/api/birdfy_connect/photo/<serial>/<alarm_id>/<n>` (photo *n*, from 0)
+  redirect to a fresh link (login required).
 - **`video_url` attribute** (`/api/birdfy_connect/video/…`): a Home Assistant link
   (login required) that redirects to the clip, handy for mobile notifications.
 

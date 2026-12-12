@@ -43,8 +43,9 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
         assert item["dataGroup"] == ["pic"]
         assert item["pictureList"] == ["b:k/1.jpeg", "b:k/2.jpeg"]
         assert item["recordDir"] == "b:rec/"
+        img_url = str(request.url.with_path("/img.jpg"))
         return web.json_response({"eventList": [{"alarmId": item["alarmId"],
-            "picList": [str(request.url.with_path("/img.jpg"))]}]})
+            "picList": [img_url + "?a=1", img_url + "?a=2", str(request.url.with_path("/img2.jpg"))]}]})
 
     async def img(request):
         return web.Response(body=b"JPEG")
@@ -100,6 +101,11 @@ async def test_flow(fake, aiohttp_client_session=None):
         assert evs[1].timestamp == 1700000000
         assert fake["logins"] == 2  # re-login after 401
         assert await api.async_get_event_picture("S1", evs[1]) == b"JPEG"
+        links = await api.async_get_event_picture_urls("S1", evs[1])
+        assert len(links) == 2 and links[1].endswith("/img2.jpg")  # main photo not repeated
+        assert evs[1].picture_count == 2
+        assert (await api.async_get_event_picture_url("S1", evs[1], 1)).endswith("/img2.jpg")
+        assert await api.async_get_event_picture_url("S1", evs[1], 5) is None
         assert await api.async_get_event_video_url("S1", evs[1]) == "https://blob/clip.mp4?sig=x"
 
         from custom_components.birdfy_connect.api import BirdfyDevice

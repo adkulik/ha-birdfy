@@ -5,7 +5,8 @@ link is only fetched when one is opened, and never stored.
 
 Identifiers: ``<serial>`` (camera), ``<serial>/videos`` and ``<serial>/photos``
 (folders), ``<serial>/<alarm_id>`` (a clip; this form is also used by the
-``video`` attribute) and ``<serial>/photo/<alarm_id>`` (a photo).
+``video`` attribute), ``<serial>/photo/<alarm_id>`` (a visit's main photo, and the
+folder of all its photos) and ``<serial>/photo/<alarm_id>/<n>`` (photo n, from 0).
 """
 
 from __future__ import annotations
@@ -60,8 +61,8 @@ async def async_video_url(hass: HomeAssistant, serial: str, alarm_id: str) -> st
     return url
 
 
-async def async_photo_url(hass: HomeAssistant, serial: str, alarm_id: str) -> str:
-    """A fresh link to a visit's photo, or Unresolvable."""
+async def async_photo_url(hass: HomeAssistant, serial: str, alarm_id: str, index: int = 0) -> str:
+    """A fresh link to one photo of a visit (default: the main one), or Unresolvable."""
     found = find_camera(hass, serial)
     if not found:
         raise Unresolvable("Unknown Birdfy camera")
@@ -70,7 +71,7 @@ async def async_photo_url(hass: HomeAssistant, serial: str, alarm_id: str) -> st
     if event is None:
         raise Unresolvable("This visit is no longer in the recent list")
     try:
-        url = await coordinator.api.async_get_event_picture_url(serial, event)
+        url = await coordinator.api.async_get_event_picture_url(serial, event, index)
     except BirdfyError as err:
         raise Unresolvable(f"Birdfy did not return the photo: {err}") from err
     if not url:
@@ -89,8 +90,9 @@ class BirdfyMediaSource(MediaSource):
 
     async def async_resolve_media(self, item: MediaSourceItem) -> PlayMedia:
         parts = (item.identifier or "").split("/")
-        if len(parts) == 3 and parts[1] == "photo" and parts[0] and parts[2]:
-            return PlayMedia(await async_photo_url(self.hass, parts[0], parts[2]), "image/jpeg")
+        if len(parts) in (3, 4) and parts[1] == "photo" and parts[0] and parts[2]:
+            index = _photo_index(parts[3]) if len(parts) == 4 else 0
+            return PlayMedia(await async_photo_url(self.hass, parts[0], parts[2], index), "image/jpeg")
         if len(parts) == 2 and all(parts) and parts[1] not in ("videos", "photos"):
             return PlayMedia(await async_video_url(self.hass, parts[0], parts[1]), "video/mp4")
         raise Unresolvable("Not a Birdfy visit")
@@ -103,6 +105,8 @@ class BirdfyMediaSource(MediaSource):
         found = find_camera(self.hass, serial)
         if not found:
             raise Unresolvable("Unknown Birdfy camera")
+        if folder.startswith("photo/"):
+            return self._visit_photos(*found, folder.split("/", 1)[1])
         if folder == "videos":
             return self._visits(*found, photos=False)
         if folder == "photos":
@@ -174,15 +178,20 @@ class BirdfyMediaSource(MediaSource):
         for event in visits:
             when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))
             species = coordinator.translate(event.primary_species) or "Bird"
+            count = event.picture_count if photos else 0
             children.append(
                 BrowseMediaSource(
                     domain=DOMAIN,
                     identifier=f"{serial}/photo/{event.alarm_id}" if photos else f"{serial}/{event.alarm_id}",
                     media_class=MediaClass.IMAGE if photos else MediaClass.VIDEO,
                     media_content_type="image/jpeg" if photos else "video/mp4",
-                    title=f"{when:%Y-%m-%d %H:%M} – {species}",
+                    title=f"{when:%Y-%m-%d %H:%M} – {species}"
+                    + (f" ({count} photos)" if count > 1 else ""),
                     can_play=True,
-                    can_expand=False,
+                    # A visit with several photos opens to show all of them;
+                    # playing it shows the main photo.
+                    can_expand=count > 1,
+                    children_media_class=MediaClass.IMAGE if count > 1 else None,
                 )
             )
         return BrowseMediaSource(
@@ -196,3 +205,44 @@ class BirdfyMediaSource(MediaSource):
             children_media_class=MediaClass.IMAGE if photos else MediaClass.VIDEO,
             children=children,
         )
+
+    def _visit_photos(
+        self, coordinator: BirdfyCoordinator, state: BirdfyDeviceState, alarm_id: str
+    ) -> BrowseMediaSource:
+        serial = state.device.serial
+        event = state.find_event(alarm_id)
+        if event is None:
+            raise Unresolvable("This visit is no longer in the recent list")
+        when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))
+        species = coordinator.translate(event.primary_species) or "Bird"
+        count = max(event.picture_count, 1)
+        children = [
+            BrowseMediaSource(
+                domain=DOMAIN,
+                identifier=f"{serial}/photo/{alarm_id}/{index}",
+                media_class=MediaClass.IMAGE,
+                media_content_type="image/jpeg",
+                title=f"{when:%Y-%m-%d %H:%M} – {species} ({index + 1}/{count})",
+                can_play=True,
+                can_expand=False,
+            )
+            for index in range(count)
+        ]
+        return BrowseMediaSource(
+            domain=DOMAIN,
+            identifier=f"{serial}/photo/{alarm_id}",
+            media_class=MediaClass.DIRECTORY,
+            media_content_type=MediaType.IMAGE,
+            title=f"{when:%Y-%m-%d %H:%M} – {species}",
+            can_play=True,
+            can_expand=True,
+            children_media_class=MediaClass.IMAGE,
+            children=children,
+        )
+
+
+def _photo_index(value: str) -> int:
+    """The photo number in an identifier, or Unresolvable."""
+    if not value.isdigit() or int(value) > 99:
+        raise Unresolvable("Not a Birdfy photo")
+    return int(value)
