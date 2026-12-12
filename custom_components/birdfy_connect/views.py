@@ -1,4 +1,4 @@
-"""HTTP view: an authenticated link that redirects to a visit's video clip.
+"""HTTP views: authenticated links that redirect to a visit's video clip or photo.
 
 Useful where a plain URL is needed, e.g. a mobile notification attachment:
 ``/api/birdfy_connect/video/<serial>/<event_id>``. The presigned Birdfy link
@@ -14,7 +14,7 @@ from homeassistant.components.media_source import Unresolvable
 from homeassistant.helpers.http import KEY_HASS
 
 from .const import DOMAIN
-from .media_source import async_video_url
+from .media_source import async_photo_url, async_video_url
 
 
 class BirdfyVideoView(HomeAssistantView):
@@ -28,6 +28,22 @@ class BirdfyVideoView(HomeAssistantView):
         hass = request.app[KEY_HASS]
         try:
             url = await async_video_url(hass, serial, alarm_id)
+        except Unresolvable as err:
+            return web.Response(status=404, text=str(err))
+        raise web.HTTPFound(url)
+
+
+class BirdfyPhotoView(HomeAssistantView):
+    """Redirect to a fresh link of a visit's photo (used by the visits card)."""
+
+    url = f"/api/{DOMAIN}/photo/{{serial}}/{{alarm_id}}"
+    name = f"api:{DOMAIN}:photo"
+    requires_auth = True
+
+    async def get(self, request: web.Request, serial: str, alarm_id: str) -> web.StreamResponse:
+        hass = request.app[KEY_HASS]
+        try:
+            url = await async_photo_url(hass, serial, alarm_id)
         except Unresolvable as err:
             return web.Response(status=404, text=str(err))
         raise web.HTTPFound(url)

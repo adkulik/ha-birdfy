@@ -8,7 +8,7 @@ A Home Assistant integration for **Birdfy** bird feeder cameras (made by Netvue)
 It brings **bird visits** into Home Assistant: which species visited, when, a
 photo, a daily count, and a **live view** of the camera.
 
-> **Status: early test version (0.10), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
+> **Status: early test version (0.11), tested on a Birdfy Feeder 2 Pro.** The Birdfy cloud API is not public; this
 > integration uses what the community has reverse-engineered. It has not yet been
 > confirmed on every Birdfy model.
 
@@ -69,6 +69,24 @@ clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
 
 Only visits from the last poll (the latest 100 motion events) and from today can
 be played.
+
+## Visits card (photo slideshow)
+
+The integration also brings a **Birdfy visits card**: a slideshow of today's
+visit photos, newest first, with the species and the time.
+
+```yaml
+type: custom:birdfy-visits-card
+entity: camera.feeder_live_view
+# per_species: 5   # newest photos per species (default 5)
+# interval: 4      # seconds per photo (default 4)
+# title: Today at the feeder
+```
+
+Each photo is loaded once through a signed Home Assistant link that redirects
+to a fresh Birdfy link, so nothing is stored. The slideshow pauses while the
+page is hidden and picks up new visits every minute. It covers the visits in
+the latest poll (the last 100 motion events), which is plenty for a normal day.
 
 ## Species names
 

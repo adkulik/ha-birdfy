@@ -18,6 +18,7 @@ from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, add_extra_j
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 
 from .api import BirdfyError
 from .const import DOMAIN
@@ -38,6 +39,7 @@ async def async_setup_frontend(hass: HomeAssistant, version: str) -> None:
     if DATA_EXTRA_MODULE_URL in hass.data:  # the frontend is loaded (not in some test setups)
         add_extra_js_url(hass, f"{CARD_URL}?v={version}")
     websocket_api.async_register_command(hass, ws_live_session)
+    websocket_api.async_register_command(hass, ws_visits)
 
 
 def _camera_entity(hass: HomeAssistant, entity_id: str) -> Any:
@@ -69,3 +71,47 @@ async def ws_live_session(
         connection.send_error(msg["id"], "birdfy_live_error", str(err))
         return
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/visits",
+        vol.Required("entity_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_visits(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Today's bird visits of a camera, newest first, for the visits card.
+
+    Photos are fetched through ``/api/birdfy_connect/photo/<serial>/<id>``,
+    which redirects to a fresh Birdfy link, so no link is stored here.
+    """
+    entity = _camera_entity(hass, msg["entity_id"])
+    if entity is None:
+        connection.send_error(msg["id"], "not_found", "Not a Birdfy live view camera")
+        return
+    coordinator = entity.coordinator
+    state = entity.state_data
+    today = dt_util.now().date()
+    visits = []
+    for event in state.recent_events:
+        if not event.is_bird:
+            continue
+        when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))
+        if when.date() != today:
+            continue
+        visits.append(
+            {
+                "id": event.alarm_id,
+                "species": coordinator.translate(event.primary_species) or None,
+                "species_en": event.primary_species or None,
+                "time": when.isoformat(),
+            }
+        )
+    visits.sort(key=lambda v: v["time"], reverse=True)
+    connection.send_result(
+        msg["id"],
+        {"serial": state.device.serial, "photo_path": f"/api/{DOMAIN}/photo/{state.device.serial}/", "visits": visits},
+    )
