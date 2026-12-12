@@ -192,6 +192,25 @@ def _signature(token: str, udid: str, userid: str, ts: str) -> str:
     return _hmac_hex(key.encode(), "nvs1_request")
 
 
+def _file_name(value: str) -> str:
+    """The file name of a photo key or link ("nvs-pic:o/abc_0.jpeg" -> "abc_0.jpeg")."""
+    return value.split("?", 1)[0].rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+
+
+def _own_photos_first(urls: list[str], event: BirdfyEvent) -> tuple[list[str], int]:
+    """Order links: the event's main photo, its own photo list, then the rest.
+
+    Asked for like the web app, Birdfy also returns the second lens's photos
+    and not always in the same order, so the main photo is found by name.
+    """
+    order = [event.raw.get("pic") or "", *event.pictures]
+    names = [_file_name(k) for k in order if isinstance(k, str) and k]
+    rank = {name: index for index, name in reversed(list(enumerate(names)))}
+    keyed = [(rank.get(_file_name(url), len(names)), position, url) for position, url in enumerate(urls)]
+    matched = sum(1 for r, _, _ in keyed if r < len(names))
+    return [url for _, _, url in sorted(keyed)], matched
+
+
 def _shape(value: Any) -> Any:
     """The layout of a response (keys, list lengths, types), never its values."""
     if isinstance(value, dict):
@@ -700,9 +719,10 @@ class BirdfyApi:
                         seen.add(key)
                         urls.append(url)
                 if urls:
+                    urls, matched = _own_photos_first(urls, event)
                     _LOGGER.debug(
-                        "Event %s: %d photo link(s), %d photo key(s)",
-                        event.alarm_id, len(urls), event.picture_count,
+                        "Event %s: %d photo link(s), %d photo key(s), %d matched",
+                        event.alarm_id, len(urls), event.picture_count, matched,
                     )
                     return urls
         _LOGGER.debug(
