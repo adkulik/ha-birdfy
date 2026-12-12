@@ -75,6 +75,10 @@ be played.
 The integration also brings a **Birdfy visits card**: a slideshow of today's
 visit photos, newest first, with the species and the time.
 
+Add it from the dashboard's **Add card** list (search for *Birdfy*). All
+options can be set in the visual editor, no YAML needed; the YAML below is the
+same thing for those who prefer it.
+
 ```yaml
 type: custom:birdfy-visits-card
 entity: camera.feeder_live_view
@@ -125,7 +129,8 @@ entity: camera.feeder_live_view
 # show_preview: false  # optional: neutral placeholder instead of the last visit photo
 ```
 
-The card comes with the integration (no separate install). It shows the last
+The card comes with the integration (no separate install). Its options (camera,
+sound, preview photo) can be set in the visual card editor too. It shows the last
 visit photo (or, with `show_preview: false`, a neutral placeholder) with a play
 button, a spinner while connecting, a red **LIVE** badge once the picture
 actually arrives, and a restart button if the stream is interrupted. If no
