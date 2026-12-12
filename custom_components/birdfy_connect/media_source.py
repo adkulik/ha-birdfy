@@ -106,7 +106,7 @@ class BirdfyMediaSource(MediaSource):
         if not found:
             raise Unresolvable("Unknown Birdfy camera")
         if folder.startswith("photo/"):
-            return self._visit_photos(*found, folder.split("/", 1)[1])
+            return await self._visit_photos(*found, folder.split("/", 1)[1])
         if folder == "videos":
             return self._visits(*found, photos=False)
         if folder == "photos":
@@ -178,20 +178,22 @@ class BirdfyMediaSource(MediaSource):
         for event in visits:
             when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))
             species = coordinator.translate(event.primary_species) or "Bird"
+            # Dual-lens cameras keep the second lens's photos outside the
+            # event's own list, so their visits always open as a folder.
             count = event.picture_count if photos else 0
+            expand = photos and (count > 1 or state.device.is_dual_lens is not False and count >= 1)
             children.append(
                 BrowseMediaSource(
                     domain=DOMAIN,
                     identifier=f"{serial}/photo/{event.alarm_id}" if photos else f"{serial}/{event.alarm_id}",
                     media_class=MediaClass.IMAGE if photos else MediaClass.VIDEO,
                     media_content_type="image/jpeg" if photos else "video/mp4",
-                    title=f"{when:%Y-%m-%d %H:%M} – {species}"
-                    + (f" ({count} photos)" if count > 1 else ""),
+                    title=f"{when:%Y-%m-%d %H:%M} – {species}",
                     can_play=True,
                     # A visit with several photos opens to show all of them;
                     # playing it shows the main photo.
-                    can_expand=count > 1,
-                    children_media_class=MediaClass.IMAGE if count > 1 else None,
+                    can_expand=expand,
+                    children_media_class=MediaClass.IMAGE if expand else None,
                 )
             )
         return BrowseMediaSource(
@@ -206,7 +208,7 @@ class BirdfyMediaSource(MediaSource):
             children=children,
         )
 
-    def _visit_photos(
+    async def _visit_photos(
         self, coordinator: BirdfyCoordinator, state: BirdfyDeviceState, alarm_id: str
     ) -> BrowseMediaSource:
         serial = state.device.serial
@@ -215,7 +217,13 @@ class BirdfyMediaSource(MediaSource):
             raise Unresolvable("This visit is no longer in the recent list")
         when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))
         species = coordinator.translate(event.primary_species) or "Bird"
-        count = max(event.picture_count, 1)
+        # Only Birdfy's answer tells how many photos there are (the second
+        # lens's photos are not in the event list); the links are not kept.
+        try:
+            count = len(await coordinator.api.async_get_event_picture_urls(serial, event))
+        except BirdfyError:
+            count = 0
+        count = max(count or event.picture_count, 1)
         children = [
             BrowseMediaSource(
                 domain=DOMAIN,

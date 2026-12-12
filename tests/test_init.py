@@ -572,7 +572,7 @@ async def test_all_photos_of_a_visit(hass, hass_client):
     multi = ev("v1", "Great Tit", 60)
     multi.raw["pictureList"] = "k/0.jpeg,k/1.jpeg,k/2.jpeg"
     single = ev("v2", "Blue Tit", 120)
-    urls = [f"https://blob/v1_{i}.jpg?sig=1" for i in range(3)]
+    urls = [f"https://blob/v1_{i}.jpg?sig=1" for i in range(4)]  # 2nd lens adds more
     patches = api_patch([multi, single]) + [
         patch(f"{p}.async_get_event_picture_urls", AsyncMock(return_value=urls)),
     ]
@@ -589,11 +589,12 @@ async def test_all_photos_of_a_visit(hass, hass_client):
         base = f"media-source://{DOMAIN}/{serial}"
         photos = await media_source.async_browse_media(hass, f"{base}/photos")
         first, second = photos.children
-        assert first.can_play and first.can_expand and first.title.endswith("(3 photos)")
-        assert second.can_play and not second.can_expand
+        assert first.can_play and first.can_expand and first.title.endswith("Great Tit")
+        dual = coordinator.states[serial].device.is_dual_lens
+        assert second.can_play and second.can_expand == (dual is not False)
         visit = await media_source.async_browse_media(hass, f"{base}/photo/v1")
-        assert [c.media_content_id for c in visit.children] == [f"{base}/photo/v1/{i}" for i in range(3)]
-        assert visit.children[2].title.endswith("(3/3)")
+        assert [c.media_content_id for c in visit.children] == [f"{base}/photo/v1/{i}" for i in range(4)]
+        assert visit.children[3].title.endswith("(4/4)")
         main = await media_source.async_resolve_media(hass, f"{base}/photo/v1", None)
         assert main.url == urls[0]
         third = await media_source.async_resolve_media(hass, f"{base}/photo/v1/2", None)

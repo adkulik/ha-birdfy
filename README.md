@@ -61,8 +61,8 @@ clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
 - **Media browser:** Media → **Birdfy** → camera → **Videos** or **Photos** lists
   the recent visits of each camera (up to 50); click one to play the clip or
   open the photo. Photos are fetched the same way, with a fresh link each time.
-  A visit with several photos (marked *"(4 photos)"*) also opens as a folder
-  with all of them, so you can pick the nicest shot.
+  A visit with several photos also opens as a folder with all of them (on
+  dual-lens cameras both lenses' photos), so you can pick the nicest shot.
 - **`video` attribute** (`media-source://…`): play it on a media player, e.g.
   `media_player.play_media` with `media_content_id: "{{ state_attr('sensor.feeder_last_visitor', 'video') }}"`
   and `media_content_type: video/mp4`.
