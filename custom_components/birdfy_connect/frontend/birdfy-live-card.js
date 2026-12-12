@@ -505,6 +505,132 @@ class VicoSession {
   }
 }
 
+// ---- Visual card editors -------------------------------------------------
+// Both cards get a form in the dashboard card editor (ha-form with
+// selectors), so nobody has to write YAML. Labels follow the user's language.
+
+const BIRDFY_EDITOR_LABELS = {
+  en: {
+    entity: "Camera",
+    audio: "Play the camera's sound",
+    show_preview: "Show the last visit photo before starting",
+    title: "Title (optional)",
+    per_species: "Photos per species",
+    interval: "Seconds per photo",
+  },
+  hu: {
+    entity: "Kamera",
+    audio: "A kamera hangjának lejátszása",
+    show_preview: "Az utolsó látogatás fotójának mutatása indítás előtt",
+    title: "Cím (nem kötelező)",
+    per_species: "Fotók száma fajonként",
+    interval: "Egy fotó ideje (másodperc)",
+  },
+  de: {
+    entity: "Kamera",
+    audio: "Ton der Kamera abspielen",
+    show_preview: "Letztes Besuchsfoto vor dem Start anzeigen",
+    title: "Titel (optional)",
+    per_species: "Fotos pro Art",
+    interval: "Sekunden pro Foto",
+  },
+};
+
+const BIRDFY_CAMERA_SELECTOR = { entity: { domain: "camera", integration: "birdfy_connect" } };
+
+const BIRDFY_EDITOR_SCHEMAS = {
+  live: [
+    { name: "entity", required: true, selector: BIRDFY_CAMERA_SELECTOR },
+    { name: "audio", selector: { boolean: {} } },
+    { name: "show_preview", selector: { boolean: {} } },
+  ],
+  visits: [
+    { name: "entity", required: true, selector: BIRDFY_CAMERA_SELECTOR },
+    { name: "title", selector: { text: {} } },
+    {
+      name: "per_species",
+      selector: { number: { min: 1, max: 50, step: 1, mode: "box" } },
+    },
+    {
+      name: "interval",
+      selector: { number: { min: 1, max: 120, step: 1, mode: "slider", unit_of_measurement: "s" } },
+    },
+  ],
+};
+
+const BIRDFY_EDITOR_DEFAULTS = {
+  live: { audio: false, show_preview: true },
+  visits: { per_species: 5, interval: 4 },
+};
+
+class BirdfyCardEditor extends HTMLElement {
+  constructor(kind) {
+    super();
+    this._kind = kind;
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _label(name) {
+    const lang = String((this._hass && this._hass.language) || "en").split("-")[0];
+    const labels = BIRDFY_EDITOR_LABELS[lang] || BIRDFY_EDITOR_LABELS.en;
+    return labels[name] || BIRDFY_EDITOR_LABELS.en[name] || name;
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this._form) {
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (schema) => this._label(schema.name);
+      this._form.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        const value = { ...ev.detail.value };
+        // Keep the YAML short: drop empty and default values.
+        const defaults = BIRDFY_EDITOR_DEFAULTS[this._kind];
+        for (const key of Object.keys(value)) {
+          if (value[key] === "" || value[key] === undefined || value[key] === null) delete value[key];
+          else if (key in defaults && value[key] === defaults[key]) delete value[key];
+        }
+        this._config = value;
+        this.dispatchEvent(
+          new CustomEvent("config-changed", { detail: { config: value }, bubbles: true, composed: true })
+        );
+      });
+      this.appendChild(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.schema = BIRDFY_EDITOR_SCHEMAS[this._kind];
+    this._form.data = { ...BIRDFY_EDITOR_DEFAULTS[this._kind], ...this._config };
+  }
+}
+
+class BirdfyLiveCardEditor extends BirdfyCardEditor {
+  constructor() {
+    super("live");
+  }
+}
+
+class BirdfyVisitsCardEditor extends BirdfyCardEditor {
+  constructor() {
+    super("visits");
+  }
+}
+
+if (!customElements.get("birdfy-live-card-editor")) {
+  customElements.define("birdfy-live-card-editor", BirdfyLiveCardEditor);
+}
+if (!customElements.get("birdfy-visits-card-editor")) {
+  customElements.define("birdfy-visits-card-editor", BirdfyVisitsCardEditor);
+}
+
 class BirdfyLiveCard extends HTMLElement {
   setConfig(config) {
     if (!config || !config.entity || !String(config.entity).startsWith("camera.")) {
@@ -533,6 +659,10 @@ class BirdfyLiveCard extends HTMLElement {
       (id) => id.startsWith("camera.") && hass.states[id].attributes.live_mode !== undefined
     ) || Object.keys(hass.states).find((id) => id.startsWith("camera."));
     return { entity: camera || "camera.feeder_live_view" };
+  }
+
+  static getConfigElement() {
+    return document.createElement("birdfy-live-card-editor");
   }
 
   connectedCallback() {
@@ -884,6 +1014,10 @@ class BirdfyVisitsCard extends HTMLElement {
       (id) => id.startsWith("camera.") && hass.states[id].attributes.live_mode !== undefined
     ) || Object.keys(hass.states).find((id) => id.startsWith("camera."));
     return { entity: camera || "camera.feeder_live_view" };
+  }
+
+  static getConfigElement() {
+    return document.createElement("birdfy-visits-card-editor");
   }
 
   connectedCallback() {
