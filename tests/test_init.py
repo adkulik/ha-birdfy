@@ -364,6 +364,7 @@ async def test_status_entities_media_and_video_view(hass, hass_client):
         patch(f"{p}.async_get_devices", AsyncMock(return_value=[cam])),
         patch(f"{p}.async_get_status", AsyncMock(return_value=status)),
         patch(f"{p}.async_get_event_video_url", AsyncMock(return_value="https://blob/v1.mp4?sig=1")),
+        patch(f"{p}.async_get_event_picture_url", AsyncMock(return_value="https://blob/v1.jpg?sig=1")),
     ]
     entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
         CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
@@ -390,9 +391,15 @@ async def test_status_entities_media_and_video_view(hass, hass_client):
         root = await media_source.async_browse_media(hass, f"media-source://{DOMAIN}")
         assert [c.title for c in root.children] == ["Etető"]
         cam_dir = await media_source.async_browse_media(hass, f"media-source://{DOMAIN}/SN9")
-        assert len(cam_dir.children) == 1 and cam_dir.children[0].can_play
+        assert [c.title for c in cam_dir.children] == ["Videos", "Photos"]
+        videos = await media_source.async_browse_media(hass, f"media-source://{DOMAIN}/SN9/videos")
+        assert len(videos.children) == 1 and videos.children[0].can_play
+        photos = await media_source.async_browse_media(hass, f"media-source://{DOMAIN}/SN9/photos")
+        assert photos.children[0].media_content_id == f"media-source://{DOMAIN}/SN9/photo/v1"
         play = await media_source.async_resolve_media(hass, f"media-source://{DOMAIN}/SN9/v1", None)
         assert play.url == "https://blob/v1.mp4?sig=1" and play.mime_type == "video/mp4"
+        pic = await media_source.async_resolve_media(hass, f"media-source://{DOMAIN}/SN9/photo/v1", None)
+        assert pic.url == "https://blob/v1.jpg?sig=1" and pic.mime_type == "image/jpeg"
         with pytest.raises(media_source.Unresolvable):
             await media_source.async_resolve_media(hass, f"media-source://{DOMAIN}/SN9/nope", None)
 
