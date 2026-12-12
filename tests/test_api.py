@@ -40,7 +40,7 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
         if item["dataGroup"] == ["video"]:
             return web.json_response({"eventList": [{"alarmId": item["alarmId"],
                 "videoFileList": ["https://blob/clip.mp4?sig=x"]}]})
-        assert item["dataGroup"] == ["pic"]
+        assert item["dataGroup"] == ["video", "pic"]
         assert item["pictureList"] == ["b:k/1.jpeg", "b:k/2.jpeg"]
         assert item["recordDir"] == "b:rec/"
         img_url = str(request.url.with_path("/img.jpg"))
