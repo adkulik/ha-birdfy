@@ -192,6 +192,15 @@ def _signature(token: str, udid: str, userid: str, ts: str) -> str:
     return _hmac_hex(key.encode(), "nvs1_request")
 
 
+def _shape(value: Any) -> Any:
+    """The layout of a response (keys, list lengths, types), never its values."""
+    if isinstance(value, dict):
+        return {k: _shape(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return f"list[{len(value)}]"
+    return type(value).__name__
+
+
 def _unwrap(data: Any) -> Any:
     """Some endpoints wrap the payload in a ``data`` object."""
     if isinstance(data, dict) and isinstance(data.get("data"), dict):
@@ -398,7 +407,9 @@ class BirdfyEvent:
             "pictureList": pictures,
             "type": self.raw.get("type", 50),
         }
-        for key in ("recordDir", "aiRecordDir"):
+        if self.raw.get("labelMask") is not None:
+            item["labelMask"] = self.raw["labelMask"]
+        for key in ("recordDir", "recordUrl", "aiRecordDir"):
             if self.details.get(key):
                 item[key] = self.details[key]
         return item
@@ -670,12 +681,14 @@ class BirdfyApi:
         data = await self._request(
             "POST",
             f"{CENTRAL_API}/event/downloadLink",
-            json_body={"eventList": [event.download_request(serial)]},
+            # Like the Birdfy web app: photos and videos in one request.
+            json_body={"eventList": [event.download_request(serial, ("video", "pic"))]},
         )
         data = _unwrap(data) if isinstance(data, dict) else data
         items = data.get("eventList") if isinstance(data, dict) else None
         for item in items or []:
             if isinstance(item, dict) and str(item.get("alarmId")) == event.alarm_id:
+                _LOGGER.debug("Event %s media: %s", event.alarm_id, _shape(item))
                 urls: list[str] = []
                 seen: set[str] = set()
                 for url in item.get("picList") or []:
@@ -741,6 +754,7 @@ class BirdfyApi:
         data = _unwrap(data) if isinstance(data, dict) else data
         for item in (data.get("eventList") if isinstance(data, dict) else None) or []:
             if isinstance(item, dict) and str(item.get("alarmId")) == event.alarm_id:
+                _LOGGER.debug("Event %s video: %s", event.alarm_id, _shape(item))
                 for url in item.get("videoFileList") or []:
                     if isinstance(url, str) and url.startswith("http"):
                         return url
