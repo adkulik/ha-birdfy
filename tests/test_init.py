@@ -531,3 +531,36 @@ async def test_vicohome_camera(hass, hass_ws_client):
 def api_mod_status(**kw):
     from custom_components.birdfy_connect.api import BirdfyStatus
     return BirdfyStatus(**kw)
+
+
+async def test_visits_ws_and_photo_view(hass, hass_ws_client, hass_client):
+    from homeassistant.util import dt as dt_util
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    now = dt_util.utcnow().timestamp()
+    events = [ev("v1", "Great Tit", 60), ev("v0", "Blue Tit", 3 * 86400)]
+    patches = api_patch(events) + [
+        patch(f"{p}.async_get_event_picture_url", AsyncMock(return_value="https://blob/v1.jpg?sig=1")),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="vis", data={
+        CONF_EMAIL: "v@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        cam = next(s.entity_id for s in hass.states.async_all("camera") if not s.entity_id.endswith("second_lens"))
+        ws = await hass_ws_client(hass)
+        await ws.send_json({"id": 1, "type": f"{DOMAIN}/visits", "entity_id": cam})
+        msg = await ws.receive_json()
+        assert msg["success"], msg
+        res = msg["result"]
+        assert [v["id"] for v in res["visits"]] == ["v1"]  # only today's
+        assert res["visits"][0]["species_en"] == "Great Tit"
+        client = await hass_client()
+        r = await client.get(res["photo_path"] + "v1", allow_redirects=False)
+        assert r.status == 302 and r.headers["Location"] == "https://blob/v1.jpg?sig=1"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()

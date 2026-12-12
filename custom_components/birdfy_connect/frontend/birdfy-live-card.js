@@ -838,3 +838,206 @@ if (!customElements.get("birdfy-live-card")) {
     preview: false,
   });
 }
+
+// --- Birdfy visits card: a slideshow of today's visit photos ---
+//
+//   type: custom:birdfy-visits-card
+//   entity: camera.feeder_live_view
+//   per_species: 5   # newest photos per species (default 5)
+//   interval: 4      # seconds per photo (default 4)
+//
+// The list comes from the integration (birdfy_connect/visits). Each photo is
+// loaded once through Home Assistant's signed /api/birdfy_connect/photo/...
+// link, which redirects to a fresh Birdfy link; nothing is stored.
+
+const VISITS_REFRESH_MS = 60000;
+
+class BirdfyVisitsCard extends HTMLElement {
+  setConfig(config) {
+    if (!config || !config.entity || !String(config.entity).startsWith("camera.")) {
+      throw new Error("Set 'entity' to a Birdfy live view camera");
+    }
+    const per = Number(config.per_species ?? 5);
+    const secs = Number(config.interval ?? 4);
+    this._config = {
+      ...config,
+      per_species: Number.isFinite(per) && per >= 1 ? Math.min(Math.floor(per), 50) : 5,
+      interval: Number.isFinite(secs) && secs >= 1 ? Math.min(secs, 120) : 4,
+    };
+    this._key = "";
+    if (this._root) this._refresh();
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (!this._root) this._build();
+    if (first) this._refresh();
+  }
+
+  getCardSize() {
+    return 5;
+  }
+
+  static getStubConfig(hass) {
+    const camera = Object.keys(hass.states).find(
+      (id) => id.startsWith("camera.") && hass.states[id].attributes.live_mode !== undefined
+    ) || Object.keys(hass.states).find((id) => id.startsWith("camera."));
+    return { entity: camera || "camera.feeder_live_view" };
+  }
+
+  connectedCallback() {
+    this._onVisibility = () => (document.hidden ? this._pause() : this._play());
+    document.addEventListener("visibilitychange", this._onVisibility);
+    this._poll = setInterval(() => this._refresh(), VISITS_REFRESH_MS);
+    if (this._hass && this._root) this._refresh();
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener("visibilitychange", this._onVisibility);
+    clearInterval(this._poll);
+    this._pause();
+  }
+
+  _build() {
+    this._root = this.attachShadow({ mode: "open" });
+    this._root.innerHTML = `
+      <style>
+        ha-card { overflow: hidden; }
+        .stage { position: relative; aspect-ratio: 16 / 9; background: var(--secondary-background-color, #222); }
+        .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+          opacity: 0; transition: opacity .4s ease; }
+        .stage img.on { opacity: 1; }
+        .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+          color: var(--secondary-text-color); font-size: 14px; text-align: center; padding: 16px; }
+        .caption { display: flex; align-items: baseline; gap: 8px; padding: 10px 16px 12px; }
+        .name { font-weight: 600; font-size: 16px; color: var(--primary-text-color); }
+        .time { color: var(--secondary-text-color); font-size: 13px; }
+        .count { margin-left: auto; color: var(--secondary-text-color); font-size: 12px; }
+        .title { padding: 12px 16px 0; font-size: 14px; color: var(--secondary-text-color); }
+        [hidden] { display: none !important; }
+      </style>
+      <ha-card>
+        <div class="title" hidden></div>
+        <div class="stage"><div class="empty">Loading today's visitors…</div></div>
+        <div class="caption" hidden><span class="name"></span><span class="time"></span><span class="count"></span></div>
+      </ha-card>`;
+    this._stage = this._root.querySelector(".stage");
+    this._empty = this._root.querySelector(".empty");
+    this._caption = this._root.querySelector(".caption");
+    this._title = this._root.querySelector(".title");
+    this._images = new Map(); // visit id -> loaded <img>
+  }
+
+  async _refresh() {
+    if (!this._hass || !this._root || this._loading) return;
+    this._loading = true;
+    try {
+      const res = await this._hass.callWS({ type: "birdfy_connect/visits", entity_id: this._config.entity });
+      const per = {};
+      const list = res.visits.filter((v) => {
+        const key = v.species_en || v.species || "?";
+        per[key] = (per[key] || 0) + 1;
+        return per[key] <= this._config.per_species;
+      });
+      const key = list.map((v) => v.id).join(",");
+      if (key !== this._key) {
+        this._key = key;
+        await this._load(list, res.photo_path);
+      }
+    } catch (err) {
+      this._showEmpty(`Couldn't load the visits: ${(err && (err.message || err.code)) || err}`);
+    } finally {
+      this._loading = false;
+    }
+    if (this._config.title) {
+      this._title.textContent = this._config.title;
+      this._title.hidden = false;
+    } else this._title.hidden = true;
+  }
+
+  async _load(list, photoPath) {
+    const keep = new Set(list.map((v) => v.id));
+    for (const [id, img] of this._images) {
+      if (!keep.has(id)) {
+        img.remove();
+        this._images.delete(id);
+      }
+    }
+    for (const v of list) {
+      if (this._images.has(v.id)) continue;
+      const img = document.createElement("img");
+      img.alt = v.species || "Bird";
+      img.decoding = "async";
+      this._images.set(v.id, img);
+      try {
+        // A signed link: an <img> can't send the login token itself.
+        const signed = await this._hass.callWS({
+          type: "auth/sign_path",
+          path: photoPath + encodeURIComponent(v.id),
+          expires: 300,
+        });
+        img.src = signed.path;
+        this._stage.append(img);
+      } catch (e) {
+        this._images.delete(v.id);
+      }
+    }
+    this._list = list.filter((v) => this._images.has(v.id));
+    this._index = 0;
+    if (!this._list.length) {
+      this._pause();
+      this._showEmpty("No bird visits yet today.");
+      return;
+    }
+    this._empty.hidden = true;
+    this._show();
+    this._play();
+  }
+
+  _showEmpty(text) {
+    this._empty.textContent = text;
+    this._empty.hidden = false;
+    this._caption.hidden = true;
+    for (const img of this._images.values()) img.classList.remove("on");
+  }
+
+  _show() {
+    const v = this._list[this._index];
+    if (!v) return;
+    for (const [id, img] of this._images) img.classList.toggle("on", id === v.id);
+    const when = new Date(v.time);
+    this._root.querySelector(".name").textContent = v.species || "Bird";
+    this._root.querySelector(".time").textContent = when.toLocaleTimeString(this._hass.locale?.language || undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    this._root.querySelector(".count").textContent = this._list.length > 1 ? `${this._index + 1}/${this._list.length}` : "";
+    this._caption.hidden = false;
+  }
+
+  _play() {
+    this._pause();
+    if (!this._list || this._list.length < 2 || document.hidden) return;
+    this._timer = setInterval(() => {
+      this._index = (this._index + 1) % this._list.length;
+      this._show();
+    }, this._config.interval * 1000);
+  }
+
+  _pause() {
+    clearInterval(this._timer);
+    this._timer = undefined;
+  }
+}
+
+if (!customElements.get("birdfy-visits-card")) {
+  customElements.define("birdfy-visits-card", BirdfyVisitsCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "birdfy-visits-card",
+    name: "Birdfy visits",
+    description: "Slideshow of today's bird visit photos, newest first, with species and time.",
+    preview: false,
+  });
+}
