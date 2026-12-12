@@ -374,11 +374,22 @@ class BirdfyEvent:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     details: dict[str, Any] = field(default_factory=dict, repr=False)
 
-    def download_request(self, serial: str, groups: tuple[str, ...] = ("pic",)) -> dict[str, Any]:
-        """The eventList item the Birdfy web app sends to /event/downloadLink."""
+    @property
+    def pictures(self) -> list[str]:
+        """Birdfy's own keys of the visit's photos (not links), in order."""
         pictures = self.raw.get("pictureList") or ""
         if isinstance(pictures, str):
             pictures = [p for p in pictures.split(",") if p]
+        return [p for p in pictures if isinstance(p, str) and p]
+
+    @property
+    def picture_count(self) -> int:
+        """How many photos the visit has (at least 1 when it has a main photo)."""
+        return len(self.pictures) or (1 if self.raw.get("pic") else 0)
+
+    def download_request(self, serial: str, groups: tuple[str, ...] = ("pic",)) -> dict[str, Any]:
+        """The eventList item the Birdfy web app sends to /event/downloadLink."""
+        pictures = self.pictures
         item: dict[str, Any] = {
             "serialnumber": serial,
             "alarmId": self.alarm_id,
@@ -654,8 +665,8 @@ class BirdfyApi:
         events.sort(key=lambda e: e.timestamp, reverse=True)
         return events
 
-    async def async_get_event_picture_url(self, serial: str, event: BirdfyEvent) -> str | None:
-        """A fresh, short-lived link to the main photo of one event (never stored)."""
+    async def async_get_event_picture_urls(self, serial: str, event: BirdfyEvent) -> list[str]:
+        """Fresh, short-lived links to all photos of one event, in order (never stored)."""
         data = await self._request(
             "POST",
             f"{CENTRAL_API}/event/downloadLink",
@@ -665,14 +676,36 @@ class BirdfyApi:
         items = data.get("eventList") if isinstance(data, dict) else None
         for item in items or []:
             if isinstance(item, dict) and str(item.get("alarmId")) == event.alarm_id:
-                urls = [u for u in item.get("picList") or [] if isinstance(u, str)]
+                urls: list[str] = []
+                seen: set[str] = set()
+                for url in item.get("picList") or []:
+                    if not isinstance(url, str) or not url:
+                        continue
+                    # The main photo can come twice (as "pic" and in the list).
+                    key = url.split("?", 1)[0]
+                    if key not in seen:
+                        seen.add(key)
+                        urls.append(url)
                 if urls:
-                    return urls[0]
+                    _LOGGER.debug(
+                        "Event %s: %d photo link(s), %d photo key(s)",
+                        event.alarm_id, len(urls), event.picture_count,
+                    )
+                    return urls
         _LOGGER.debug(
             "No photo link for event %s; response keys: %s",
             event.alarm_id,
             sorted(data.keys()) if isinstance(data, dict) else type(data).__name__,
         )
+        return []
+
+    async def async_get_event_picture_url(
+        self, serial: str, event: BirdfyEvent, index: int = 0
+    ) -> str | None:
+        """A fresh, short-lived link to one photo of an event (default: the main one)."""
+        urls = await self.async_get_event_picture_urls(serial, event)
+        if 0 <= index < len(urls):
+            return urls[index]
         return None
 
     async def async_get_event_picture(self, serial: str, event: BirdfyEvent) -> bytes | None:
