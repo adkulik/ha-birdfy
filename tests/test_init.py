@@ -612,3 +612,40 @@ async def test_all_photos_of_a_visit(hass, hass_client):
     finally:
         for x in patches:
             x.stop()
+
+
+async def test_both_lenses_videos(hass, hass_client):
+    from homeassistant.components import media_source
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    clips = ["https://blob/v1_main.mp4?sig=1", "https://blob/v1_lens2.mp4?sig=1"]
+    patches = api_patch([ev("v1", "Great Tit", 60)]) + [
+        patch(f"{p}.async_get_event_video_urls", AsyncMock(return_value=clips)),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="clips", data={
+        CONF_EMAIL: "c@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        serial = next(iter(entry.runtime_data.states))
+        base = f"media-source://{DOMAIN}/{serial}"
+        folder = await media_source.async_browse_media(hass, f"{base}/v1")
+        assert [c.media_content_id for c in folder.children] == [f"{base}/v1/0", f"{base}/v1/1"]
+        assert folder.children[1].title.endswith("(2/2)")
+        main = await media_source.async_resolve_media(hass, f"{base}/v1", None)
+        assert main.url == clips[0] and main.mime_type == "video/mp4"
+        second = await media_source.async_resolve_media(hass, f"{base}/v1/1", None)
+        assert second.url == clips[1]
+        with pytest.raises(media_source.Unresolvable):
+            await media_source.async_resolve_media(hass, f"{base}/v1/5", None)
+        client = await hass_client()
+        r = await client.get(f"/api/{DOMAIN}/video/{serial}/v1/1", allow_redirects=False)
+        assert r.status == 302 and r.headers["Location"] == clips[1]
+        r = await client.get(f"/api/{DOMAIN}/video/{serial}/v1", allow_redirects=False)
+        assert r.status == 302 and r.headers["Location"] == clips[0]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()

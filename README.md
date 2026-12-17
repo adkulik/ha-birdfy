@@ -63,9 +63,13 @@ clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
   open the photo. Photos are fetched the same way, with a fresh link each time.
   A visit with several photos also opens as a folder with all of them (on
   dual-lens cameras both lenses' photos), so you can pick the nicest shot.
+  On dual-lens cameras a visit in **Videos** opens the same way, with the clip
+  of each lens (the second lens's clip is the second one).
 - **`video` attribute** (`media-source://…`): play it on a media player, e.g.
   `media_player.play_media` with `media_content_id: "{{ state_attr('sensor.feeder_last_visitor', 'video') }}"`
   and `media_content_type: video/mp4`.
+- **Second-lens clip:** `/api/birdfy_connect/video/<serial>/<alarm_id>/1`
+  (`/0` is the main lens, same as without a number).
 - **Photo links:** `/api/birdfy_connect/photo/<serial>/<alarm_id>` (main photo)
   and `/api/birdfy_connect/photo/<serial>/<alarm_id>/<n>` (photo *n*, from 0)
   redirect to a fresh link (login required).
@@ -107,6 +111,9 @@ French, Spanish, Italian, Dutch, Polish, Czech, Swedish, Japanese and Chinese.
 - By default the names follow the Home Assistant language. To pick another one,
   open the integration → **Configure** → **Language of species names**. Choose
   **English** to keep Birdfy's own names.
+- When Birdfy can tell the sex (*House Sparrow (male)*), it is translated too:
+  *Moineau domestique (mâle)*, *Házi veréb (hím)*; languages without a word list
+  get ♂ / ♀.
 - The English name is always kept in the `species_en` attribute, so automations
   can rely on it whatever the language.
 - If a name can't be matched (Birdfy sometimes uses short or regional names), it

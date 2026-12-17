@@ -4,8 +4,9 @@ Birdfy keeps each clip and photo behind a presigned link that expires, so the
 link is only fetched when one is opened, and never stored.
 
 Identifiers: ``<serial>`` (camera), ``<serial>/videos`` and ``<serial>/photos``
-(folders), ``<serial>/<alarm_id>`` (a clip; this form is also used by the
-``video`` attribute), ``<serial>/photo/<alarm_id>`` (a visit's main photo, and the
+(folders), ``<serial>/<alarm_id>`` (a visit's main clip, used by the ``video``
+attribute, and the folder of its clips), ``<serial>/<alarm_id>/<n>`` (clip n,
+from 0; on dual-lens cameras 1 is the second lens), ``<serial>/photo/<alarm_id>`` (a visit's main photo, and the
 folder of all its photos) and ``<serial>/photo/<alarm_id>/<n>`` (photo n, from 0).
 """
 
@@ -43,8 +44,8 @@ def find_camera(hass: HomeAssistant, serial: str) -> tuple[BirdfyCoordinator, Bi
     return None
 
 
-async def async_video_url(hass: HomeAssistant, serial: str, alarm_id: str) -> str:
-    """A fresh link to a visit's video clip, or Unresolvable."""
+async def async_video_url(hass: HomeAssistant, serial: str, alarm_id: str, index: int = 0) -> str:
+    """A fresh link to one of a visit's clips (default: the main lens), or Unresolvable."""
     found = find_camera(hass, serial)
     if not found:
         raise Unresolvable("Unknown Birdfy camera")
@@ -53,7 +54,7 @@ async def async_video_url(hass: HomeAssistant, serial: str, alarm_id: str) -> st
     if event is None:
         raise Unresolvable("This visit is no longer in the recent list")
     try:
-        url = await coordinator.api.async_get_event_video_url(serial, event)
+        url = await coordinator.api.async_get_event_video_url(serial, event, index)
     except BirdfyError as err:
         raise Unresolvable(f"Birdfy did not return the video: {err}") from err
     if not url:
@@ -93,8 +94,9 @@ class BirdfyMediaSource(MediaSource):
         if len(parts) in (3, 4) and parts[1] == "photo" and parts[0] and parts[2]:
             index = _photo_index(parts[3]) if len(parts) == 4 else 0
             return PlayMedia(await async_photo_url(self.hass, parts[0], parts[2], index), "image/jpeg")
-        if len(parts) == 2 and all(parts) and parts[1] not in ("videos", "photos"):
-            return PlayMedia(await async_video_url(self.hass, parts[0], parts[1]), "video/mp4")
+        if len(parts) in (2, 3) and all(parts) and parts[1] not in ("videos", "photos", "photo"):
+            index = _photo_index(parts[2]) if len(parts) == 3 else 0
+            return PlayMedia(await async_video_url(self.hass, parts[0], parts[1], index), "video/mp4")
         raise Unresolvable("Not a Birdfy visit")
 
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
@@ -107,6 +109,8 @@ class BirdfyMediaSource(MediaSource):
             raise Unresolvable("Unknown Birdfy camera")
         if folder.startswith("photo/"):
             return await self._visit_photos(*found, folder.split("/", 1)[1])
+        if folder and "/" not in folder and folder not in ("videos", "photos"):
+            return await self._visit_videos(*found, folder)
         if folder == "videos":
             return self._visits(*found, photos=False)
         if folder == "photos":
@@ -181,7 +185,9 @@ class BirdfyMediaSource(MediaSource):
             # Dual-lens cameras keep the second lens's photos outside the
             # event's own list, so their visits always open as a folder.
             count = event.picture_count if photos else 0
-            expand = photos and (count > 1 or state.device.is_dual_lens is not False and count >= 1)
+            dual = state.device.is_dual_lens is not False
+            # Videos: a dual-lens visit has a clip per lens.
+            expand = (count > 1 or dual and count >= 1) if photos else dual
             children.append(
                 BrowseMediaSource(
                     domain=DOMAIN,
@@ -193,7 +199,7 @@ class BirdfyMediaSource(MediaSource):
                     # A visit with several photos opens to show all of them;
                     # playing it shows the main photo.
                     can_expand=expand,
-                    children_media_class=MediaClass.IMAGE if expand else None,
+                    children_media_class=(MediaClass.IMAGE if photos else MediaClass.VIDEO) if expand else None,
                 )
             )
         return BrowseMediaSource(
@@ -245,6 +251,45 @@ class BirdfyMediaSource(MediaSource):
             can_play=True,
             can_expand=True,
             children_media_class=MediaClass.IMAGE,
+            children=children,
+        )
+
+    async def _visit_videos(
+        self, coordinator: BirdfyCoordinator, state: BirdfyDeviceState, alarm_id: str
+    ) -> BrowseMediaSource:
+        serial = state.device.serial
+        event = state.find_event(alarm_id)
+        if event is None:
+            raise Unresolvable("This visit is no longer in the recent list")
+        when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))
+        species = coordinator.translate(event.primary_species) or "Bird"
+        # Only Birdfy's answer tells how many clips there are; links are not kept.
+        try:
+            count = len(await coordinator.api.async_get_event_video_urls(serial, event))
+        except BirdfyError:
+            count = 0
+        count = max(count, 1)
+        children = [
+            BrowseMediaSource(
+                domain=DOMAIN,
+                identifier=f"{serial}/{alarm_id}/{index}",
+                media_class=MediaClass.VIDEO,
+                media_content_type="video/mp4",
+                title=f"{when:%Y-%m-%d %H:%M} – {species} ({index + 1}/{count})",
+                can_play=True,
+                can_expand=False,
+            )
+            for index in range(count)
+        ]
+        return BrowseMediaSource(
+            domain=DOMAIN,
+            identifier=f"{serial}/{alarm_id}",
+            media_class=MediaClass.DIRECTORY,
+            media_content_type=MediaType.VIDEO,
+            title=f"{when:%Y-%m-%d %H:%M} – {species}",
+            can_play=True,
+            can_expand=True,
+            children_media_class=MediaClass.VIDEO,
             children=children,
         )
 
