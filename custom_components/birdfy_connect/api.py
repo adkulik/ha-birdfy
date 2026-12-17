@@ -211,10 +211,10 @@ def _own_photos_first(urls: list[str], event: BirdfyEvent) -> tuple[list[str], i
     return [url for _, _, url in sorted(keyed)], matched
 
 
-def _shape(value: Any) -> Any:
-    """The layout of a response (keys, list lengths, types), never its values."""
+def _layout(value: Any) -> Any:
+    """The layout of a response part (keys, list lengths, types), never its values."""
     if isinstance(value, dict):
-        return {k: _shape(v) for k, v in value.items()}
+        return {k: _layout(v) for k, v in value.items()}
     if isinstance(value, list):
         return f"list[{len(value)}]"
     return type(value).__name__
@@ -707,7 +707,7 @@ class BirdfyApi:
         items = data.get("eventList") if isinstance(data, dict) else None
         for item in items or []:
             if isinstance(item, dict) and str(item.get("alarmId")) == event.alarm_id:
-                _LOGGER.debug("Event %s media: %s", event.alarm_id, _shape(item))
+                _LOGGER.debug("Event %s media: %s", event.alarm_id, _layout(item))
                 urls: list[str] = []
                 seen: set[str] = set()
                 for url in item.get("picList") or []:
@@ -760,11 +760,12 @@ class BirdfyApi:
             _LOGGER.debug("Photo download failed: %s", type(err).__name__)
             return None
 
-    async def async_get_event_video_url(self, serial: str, event: BirdfyEvent) -> str | None:
-        """Return a fresh, short-lived link to the event's video clip.
+    async def async_get_event_video_urls(self, serial: str, event: BirdfyEvent) -> list[str]:
+        """Fresh, short-lived links to the event's video clips, one per lens.
 
-        The link is presigned and expires; it is handed straight to the
-        player and never stored or logged.
+        The links are presigned and expire; they are handed straight to the
+        player and never stored or logged. Dual-lens cameras return the
+        second lens's clip after the main one.
         """
         data = await self._request(
             "POST",
@@ -774,11 +775,20 @@ class BirdfyApi:
         data = _unwrap(data) if isinstance(data, dict) else data
         for item in (data.get("eventList") if isinstance(data, dict) else None) or []:
             if isinstance(item, dict) and str(item.get("alarmId")) == event.alarm_id:
-                _LOGGER.debug("Event %s video: %s", event.alarm_id, _shape(item))
+                _LOGGER.debug("Event %s video: %s", event.alarm_id, _layout(item))
+                urls: list[str] = []
                 for url in item.get("videoFileList") or []:
-                    if isinstance(url, str) and url.startswith("http"):
-                        return url
-        return None
+                    if isinstance(url, str) and url.startswith("http") and url not in urls:
+                        urls.append(url)
+                return urls
+        return []
+
+    async def async_get_event_video_url(
+        self, serial: str, event: BirdfyEvent, index: int = 0
+    ) -> str | None:
+        """A fresh link to one of the event's clips (default: the main lens)."""
+        urls = await self.async_get_event_video_urls(serial, event)
+        return urls[index] if 0 <= index < len(urls) else None
 
     # --- Camera status (battery, Wi-Fi) from the AWS IoT device shadow ---
 

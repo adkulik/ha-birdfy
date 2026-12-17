@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import logging
 from pathlib import Path
 
@@ -183,8 +184,45 @@ def localized_name(name: str, language: str) -> str | None:
     return None
 
 
+# Birdfy adds the sex in brackets when it can tell: "House Sparrow (male)".
+_SEX_RE = re.compile(r"^(?P<name>.*\S)\s*\((?P<sex>male|female)\)\s*$", re.IGNORECASE)
+
+# The sex in other languages; languages not listed get ♂ / ♀.
+SEX_WORDS: dict[str, tuple[str, str]] = {
+    "hu": ("hím", "tojó"),
+    "de": ("Männchen", "Weibchen"),
+    "fr": ("mâle", "femelle"),
+    "es": ("macho", "hembra"),
+    "it": ("maschio", "femmina"),
+    "pt": ("macho", "fêmea"),
+    "pt-BR": ("macho", "fêmea"),
+    "nl": ("mannetje", "vrouwtje"),
+    "pl": ("samiec", "samica"),
+    "cs": ("samec", "samice"),
+    "sk": ("samec", "samica"),
+    "da": ("han", "hun"),
+    "sv": ("hane", "hona"),
+    "nb": ("hann", "hunn"),
+    "fi": ("koiras", "naaras"),
+    "ro": ("mascul", "femelă"),
+}
+
+
 def translate(name: str | None, language: str) -> str | None:
-    """Translate one species name to the chosen language (en keeps it)."""
+    """Translate one species name to the chosen language (en keeps it).
+
+    A sex in brackets ("House Sparrow (male)") is translated separately.
+    """
     if not name or language == "en":
         return name
-    return localized_name(name, language) or name
+    if (match := _SEX_RE.match(name)) is None:
+        return localized_name(name, language) or name
+    species = match["name"]
+    translated = localized_name(species, language)
+    if translated is None:
+        return name
+    female = match["sex"].lower() == "female"
+    words = SEX_WORDS.get(language)
+    if words:
+        return f"{translated} ({words[1] if female else words[0]})"
+    return f"{translated} {'♀' if female else '♂'}"

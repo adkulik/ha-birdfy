@@ -11,7 +11,7 @@ from .api import BirdfyApi
 from .const import CONF_PASSWORD_HASH, CONF_UDID, DOMAIN
 from .coordinator import BirdfyConfigEntry, BirdfyCoordinator
 from .frontend import async_setup_frontend
-from .views import BirdfyPhotoView, BirdfyVideoView, BirdfyVisitPhotoView
+from .views import BirdfyPhotoView, BirdfyVideoView, BirdfyVisitPhotoView, BirdfyVisitVideoView
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -39,6 +39,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> bo
         hass.http.register_view(BirdfyVideoView())
         hass.http.register_view(BirdfyPhotoView())
         hass.http.register_view(BirdfyVisitPhotoView())
+        hass.http.register_view(BirdfyVisitVideoView())
         hass.data[f"{DOMAIN}_views"] = True
     integration = await async_get_integration(hass, DOMAIN)
     await async_setup_frontend(hass, str(integration.version))

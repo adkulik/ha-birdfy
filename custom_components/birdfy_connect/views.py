@@ -65,3 +65,21 @@ class BirdfyVisitPhotoView(HomeAssistantView):
         except Unresolvable as err:
             return web.Response(status=404, text=str(err))
         raise web.HTTPFound(url)
+
+
+class BirdfyVisitVideoView(HomeAssistantView):
+    """Redirect to a fresh link of one clip of a visit (n from 0; dual-lens: 1 = second lens)."""
+
+    url = f"/api/{DOMAIN}/video/{{serial}}/{{alarm_id}}/{{index:[0-9]{{1,2}}}}"
+    name = f"api:{DOMAIN}:visit_video"
+    requires_auth = True
+
+    async def get(
+        self, request: web.Request, serial: str, alarm_id: str, index: str
+    ) -> web.StreamResponse:
+        hass = request.app[KEY_HASS]
+        try:
+            url = await async_video_url(hass, serial, alarm_id, int(index))
+        except Unresolvable as err:
+            return web.Response(status=404, text=str(err))
+        raise web.HTTPFound(url)

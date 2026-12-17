@@ -39,7 +39,7 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
         assert item["serialnumber"] == "S1"
         if item["dataGroup"] == ["video"]:
             return web.json_response({"eventList": [{"alarmId": item["alarmId"],
-                "videoFileList": ["https://blob/clip.mp4?sig=x"]}]})
+                "videoFileList": ["https://blob/clip.mp4?sig=x", "https://blob/clip2.mp4?sig=y"]}]})
         assert item["dataGroup"] == ["video", "pic"]
         assert item["pictureList"] == ["b:k/1.jpeg", "b:k/2.jpeg"]
         assert item["recordDir"] == "b:rec/"
@@ -110,6 +110,10 @@ async def test_flow(fake, aiohttp_client_session=None):
         assert (await api.async_get_event_picture_url("S1", evs[1], 2)).endswith("/x/9.jpeg")
         assert await api.async_get_event_picture_url("S1", evs[1], 5) is None
         assert await api.async_get_event_video_url("S1", evs[1]) == "https://blob/clip.mp4?sig=x"
+        assert await api.async_get_event_video_urls("S1", evs[1]) == [
+            "https://blob/clip.mp4?sig=x", "https://blob/clip2.mp4?sig=y"]
+        assert await api.async_get_event_video_url("S1", evs[1], 1) == "https://blob/clip2.mp4?sig=y"
+        assert await api.async_get_event_video_url("S1", evs[1], 2) is None
 
         from custom_components.birdfy_connect.api import BirdfyDevice
         cam = BirdfyDevice.from_api({"serialNumber": "S1", "deviceName": "Feeder", "groupId": "G1",
