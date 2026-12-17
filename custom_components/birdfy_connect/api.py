@@ -17,6 +17,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import logging
 import time
 import uuid
@@ -209,6 +210,15 @@ def _own_photos_first(urls: list[str], event: BirdfyEvent) -> tuple[list[str], i
     keyed = [(rank.get(_file_name(url), len(names)), position, url) for position, url in enumerate(urls)]
     matched = sum(1 for r, _, _ in keyed if r < len(names))
     return [url for _, _, url in sorted(keyed)], matched
+
+
+_STREAM_RE = re.compile(r"_(\d{1,2})\.mp4$", re.IGNORECASE)
+
+
+def _stream_number(url: str) -> int:
+    """The lens number at the end of a clip's file name (unknown sorts last)."""
+    match = _STREAM_RE.search(url.split("?", 1)[0])
+    return int(match.group(1)) if match else 99
 
 
 def _layout(value: Any) -> Any:
@@ -780,7 +790,10 @@ class BirdfyApi:
                 for url in item.get("videoFileList") or []:
                     if isinstance(url, str) and url.startswith("http") and url not in urls:
                         urls.append(url)
-                return urls
+                # Birdfy lists the clips in no fixed order; the file name ends
+                # in the lens number ("…_2304_1296_0.mp4" = main lens), which
+                # the Birdfy web app sorts by too.
+                return sorted(urls, key=_stream_number)
         return []
 
     async def async_get_event_video_url(
