@@ -23,6 +23,28 @@ const AGORA_SDK_URL =
   "https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.10/AgoraRTC_N-production.js";
 const MAX_SESSION_MS = 10 * 60 * 1000;
 const RELAY_PICTURE_TIMEOUT_MS = 15000;
+// Agora / VicoHome: how long to wait for the first decoded frame.
+const PICTURE_TIMEOUT_MS = 20000;
+
+// Can this browser decode H.265 (HEVC) over WebRTC? Many Birdfy/Netvue
+// cameras can be set to H.265, which Firefox (and often Edge) can't play.
+function browserPlaysH265() {
+  try {
+    const caps = RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities("video");
+    return Boolean(caps && caps.codecs.some((c) => /h265|hevc/i.test(c.mimeType)));
+  } catch (e) {
+    return false;
+  }
+}
+
+const H265_HINT =
+  "If the camera is set to H.265, this browser can't play it: switch the camera to H.264 " +
+  "(Birdfy app or my.birdfy.com → camera settings → video encoding) or use Chrome.";
+
+// The hint is added only where it can be the reason.
+function withCodecHint(message) {
+  return browserPlaysH265() ? message : `${message} ${H265_HINT}`;
+}
 
 let agoraSdk;
 function loadAgora() {
@@ -857,7 +879,7 @@ class BirdfyLiveCard extends HTMLElement {
             this._start(true);
           });
         } else {
-          this._end("The camera sent no picture. Try again in a moment.", "Couldn't connect");
+          this._end(withCodecHint("The camera sent no picture. Try again in a moment."), "Couldn't connect");
         }
       }
     }, 500);
@@ -874,7 +896,7 @@ class BirdfyLiveCard extends HTMLElement {
       await client.subscribe(user, mediaType);
       if (mediaType === "video" && user.videoTrack) {
         user.videoTrack.play(this._videoEl, { fit: "contain" });
-        this._setLive();
+        this._watchPicture(() => this._client === client);
       } else if (mediaType === "audio" && user.audioTrack) {
         user.audioTrack.play();
       }
@@ -886,6 +908,30 @@ class BirdfyLiveCard extends HTMLElement {
       if (state === "DISCONNECTED" && this._client === client) this._end("The live view was interrupted.");
     });
     await client.join(info.app_id, info.channel, info.token || null, null);
+    clearTimeout(this._connectTimer);
+    this._connectTimer = setTimeout(() => {
+      if (this._client === client && !this._live) {
+        this._end(withCodecHint("The camera sent no picture."), "Couldn't connect");
+      }
+    }, PICTURE_TIMEOUT_MS + 10000);
+  }
+
+  // LIVE shows only once a frame is really decoded (a joined stream can stay
+  // black, e.g. H.265 in a browser that can't play it).
+  _watchPicture(stillActive) {
+    const started = Date.now();
+    clearInterval(this._pictureWatch);
+    this._pictureWatch = setInterval(() => {
+      if (!stillActive()) return clearInterval(this._pictureWatch);
+      const v = this._videoEl && this._videoEl.querySelector("video");
+      if (v && v.videoWidth > 0 && v.readyState >= 2) {
+        clearInterval(this._pictureWatch);
+        this._setLive();
+      } else if (Date.now() - started > PICTURE_TIMEOUT_MS) {
+        clearInterval(this._pictureWatch);
+        this._end(withCodecHint("The camera's video couldn't be played."), "Couldn't connect");
+      }
+    }, 500);
   }
 
   async _startVicohome(info) {
@@ -898,7 +944,7 @@ class BirdfyLiveCard extends HTMLElement {
       audio: Boolean(this._config.audio),
       onFail: (message) => {
         if (this._vico !== session) return;
-        this._end(this._live ? `The live view was interrupted: ${message}` : `Live view failed: ${message}`);
+        this._end(this._live ? `The live view was interrupted: ${message}` : withCodecHint(`Live view failed: ${message}`));
       },
     });
     this._vico = session;
@@ -937,6 +983,7 @@ class BirdfyLiveCard extends HTMLElement {
     clearTimeout(this._timer);
     clearTimeout(this._connectTimer);
     clearInterval(this._relayWatch);
+    clearInterval(this._pictureWatch);
     const vico = this._vico;
     this._vico = undefined;
     if (vico) vico.close();

@@ -163,6 +163,11 @@ for any Birdfy camera.
   only offered over Agora. Home Assistant's own more-info/live dialog then shows
   "Disconnected"; use the Birdfy live card for that camera, which switches to
   Agora by itself.
+- **Black picture or "couldn't connect" in Firefox (or Edge)?** Many Birdfy and
+  Netvue cameras can stream in **H.265**, which Firefox and often Edge can't
+  play over WebRTC (Chrome and Opera can). Set the camera to **H.264** in the
+  Birdfy app or on [my.birdfy.com](https://my.birdfy.com) (camera settings →
+  video encoding), or use Chrome. The card says so when it can't get a picture.
 
 ### Supported models
 
@@ -174,7 +179,7 @@ for any Birdfy camera.
 | Birdfy Feeder | `L14` | ✅ | 🧪 Birdfy live card (VicoHome, experimental) |
 | Birdfy Cam 4K | `Q95` | ✅ | ? |
 | Birdfy Feeder Metal | `O34`, `O20` | ✅ | ? |
-| Birdfy Nest (wooden nest box) | `N01` | Battery and Wi-Fi only (no visits from the Birdfy cloud yet) | ? |
+| Birdfy Nest (wooden nest box) | `N01` | Battery and Wi-Fi only (its "Stories" are only in the Birdfy mobile app, not in the cloud API the integration uses) | ? |
 | Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).
