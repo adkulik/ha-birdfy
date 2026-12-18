@@ -314,3 +314,41 @@ async def test_vicohome_status_falls_back_to_iot():
         with pytest.raises(BirdfyError, match="iot"):
             await api.async_get_status(dev)
         assert iot.await_count == 1  # tried AWS IoT after VicoHome failed
+
+
+async def test_vicohome_status_region_fallback():
+    """Device registered in another region: login region rejects (-2132),
+    device region answers; working region is remembered for the next poll."""
+    from unittest.mock import AsyncMock, MagicMock, patch as _patch
+    from custom_components.birdfy_connect.api import BirdfyDevice
+
+    dev = BirdfyDevice.from_api({"serialNumber": "S16", "productCode": "M16",
+                                 "addxSn": "AX16", "onAddx": True,
+                                 "iotEndpoint": "x.iot", "iotRegion": "us-east-1",
+                                 "groupId": 1})
+    api = BirdfyApi.__new__(BirdfyApi)
+    api._region, api._vico, api._vico_region_by_serial = "eu-west-1", {}, {}
+    replies = [
+        _Resp(200, {"result": -2132}),  # login region: device unknown there
+        _Resp(200, {"result": -2132}),  # existing retry-on-rejection
+        _Resp(200, {"result": 0, "data": {"batteryLevel": 68, "signalStrength": -55,
+                                           "online": 1, "isCharging": 1}}),
+        _Resp(200, {"result": 0, "data": {"batteryLevel": 67, "signalStrength": -55,
+                                           "online": 1, "isCharging": 0}}),
+    ]
+    regions = []
+
+    def post(url, json, headers, **kw):
+        regions.append(headers["X-Nvs-A4x-Region"])
+        return replies.pop(0)
+
+    api._session = MagicMock(post=post)
+    token = AsyncMock(return_value={"token": "T", "endpoint": "https://api-us.vicohome.io"})
+    with _patch.object(BirdfyApi, "_get", token):
+        status = await api.async_get_status(dev)
+        assert (status.battery, status.charging, status.connected) == (68, True, True)
+        assert regions[:2] == ["eu-west-1", "eu-west-1"]  # login region first
+        assert regions[2] == "us-east-1"  # then the device's own region
+        status = await api.async_get_status(dev)
+        assert status.charging is False  # integer isCharging mapped
+        assert regions[3] == "us-east-1"  # remembered: straight to device region
