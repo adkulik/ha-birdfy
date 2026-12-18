@@ -177,6 +177,7 @@ for any Birdfy camera.
 | Birdfy Feeder (original) | `O32` | ✅ | ✅ Birdfy live card (Agora) |
 | Birdfy Feeder Bamboo Mini | `O01` | ✅ (no charging state or battery temperature) | ✅ Birdfy live card (VicoHome) |
 | Birdfy Feeder | `L14` | ✅ | 🧪 Birdfy live card (VicoHome, experimental) |
+| Birdfy Feeder (VicoHome) | `M16` | ✅ | ? (status via the device's own region, thanks @m4tthall73) |
 | Birdfy Cam 4K | `Q95` | ✅ | ? |
 | Birdfy Feeder Metal | `O34`, `O20` | ✅ | ? |
 | Birdfy Nest (wooden nest box) | `N01` | Battery and Wi-Fi only (its "Stories" are only in the Birdfy mobile app, not in the cloud API the integration uses) | ? |
