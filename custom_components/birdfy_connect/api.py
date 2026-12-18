@@ -264,6 +264,12 @@ class BirdfyDevice:
         return str(self.raw.get("iotRegion") or self.raw.get("region") or DEFAULT_REGION)
 
     @property
+    def device_region(self) -> str | None:
+        """Region the device itself is registered in, if the API reports one."""
+        value = self.raw.get("iotRegion") or self.raw.get("region")
+        return str(value) if value else None
+
+    @property
     def product_code(self) -> str | None:
         value = self.raw.get("productCode")
         return str(value) if value else None
@@ -537,7 +543,8 @@ class BirdfyApi:
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
         self._fallback = False
         self._sts: dict[str, tuple[dict[str, str], float]] = {}
-        self._vico: tuple[dict[str, str], float] | None = None
+        self._vico: dict[str, tuple[dict[str, str], float]] = {}
+        self._vico_region_by_serial: dict[str, str] = {}
 
     @property
     def api_base(self) -> str:
@@ -612,7 +619,7 @@ class BirdfyApi:
         self._region = str(data.get("region") or DEFAULT_REGION)
         self._local_endpoint = str(data.get("localEndpoint") or DEFAULT_LOCAL_ENDPOINT)
         self._sts.clear()
-        self._vico = None
+        self._vico = {}
         _LOGGER.debug("Birdfy login ok (region %s)", self._region)
 
     def _auth_headers(self) -> dict[str, str]:
@@ -841,35 +848,56 @@ class BirdfyApi:
         if not device.has_status:
             raise BirdfyError("This camera does not report its status")
         keys = await self._async_iot_credentials(str(device.group_id))
-        url = f"{IOT_SCHEME}://{device.iot_endpoint}/things/{quote(device.serial, safe='')}/shadow"
-        headers = _sigv4_headers(
-            "GET",
-            url,
-            device.iot_region,
-            keys["accessKeyId"],
-            keys["secretAccessKey"],
-            keys["sessionToken"],
-        )
-        try:
-            async with self._session.get(url, headers=headers, timeout=REQUEST_TIMEOUT) as resp:
-                status = resp.status
-                data = await resp.json(content_type=None) if status == 200 else None
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise BirdfyError(f"Status request failed: {type(err).__name__}") from err
+        # Some models (e.g. productCode M16) may register their IoT thing
+        # under the Addx serial instead of the Birdfy serialNumber: a 404
+        # for the first name is worth one retry with the second.
+        things = [(device.serial, "serialNumber")]
+        if device.vicohome_serial and device.vicohome_serial != device.serial:
+            things.append((device.vicohome_serial, "addxSn"))
+        status = None
+        for thing, kind in things:
+            url = f"{IOT_SCHEME}://{device.iot_endpoint}/things/{quote(thing, safe='')}/shadow"
+            headers = _sigv4_headers(
+                "GET",
+                url,
+                device.iot_region,
+                keys["accessKeyId"],
+                keys["secretAccessKey"],
+                keys["sessionToken"],
+            )
+            try:
+                async with self._session.get(url, headers=headers, timeout=REQUEST_TIMEOUT) as resp:
+                    status = resp.status
+                    data = await resp.json(content_type=None) if status == 200 else None
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                raise BirdfyError(f"Status request failed: {type(err).__name__}") from err
+            _LOGGER.debug(
+                "AWS IoT shadow via %s thing name: HTTP %s (product %s, region %s)",
+                kind,
+                status,
+                device.product_code,
+                device.iot_region,
+            )
+            if status == 200 and isinstance(data, dict):
+                return BirdfyStatus.from_shadow(data)
+            if status != 404:
+                break
         if status in (401, 403):
             # The keys may have been revoked early; fetch new ones next time.
             self._sts.pop(str(device.group_id), None)
-        if status != 200 or not isinstance(data, dict):
-            raise BirdfyError(f"HTTP {status} from AWS IoT")
-        return BirdfyStatus.from_shadow(data)
+        raise BirdfyError(f"HTTP {status} from AWS IoT")
 
     # --- VicoHome (Addx) cloud: status and live view of e.g. the Bamboo Mini ---
 
-    async def _async_vicohome_auth(self) -> dict[str, str]:
-        """Exchange the Birdfy session for a VicoHome token (cached)."""
-        if self._vico and self._vico[1] > time.time():
-            return self._vico[0]
-        data = await self._get(f"{PLAY_API}/addx/token/v2", params={"region": self._region})
+    async def _async_vicohome_auth(self, region: str | None = None) -> dict[str, str]:
+        """Exchange the Birdfy session for a VicoHome token (cached per region)."""
+        region = region or self._region
+        if not isinstance(self._vico, dict):  # tolerate older state in tests
+            self._vico = {}
+        cached = self._vico.get(region)
+        if cached and cached[1] > time.time():
+            return cached[0]
+        data = await self._get(f"{PLAY_API}/addx/token/v2", params={"region": region})
         data = _unwrap(data) if isinstance(data, dict) else {}
         token, endpoint = data.get("token"), data.get("endpoint")
         if not isinstance(token, str) or not token:
@@ -890,18 +918,26 @@ class BirdfyApi:
             "language": str(data.get("language") or "en"),
             "country": str(data.get("countryNo") or "US").upper(),
         }
-        self._vico = (auth, time.time() + VICOHOME_TOKEN_LIFETIME)
+        auth["region"] = region
+        self._vico[region] = (auth, time.time() + VICOHOME_TOKEN_LIFETIME)
+        _LOGGER.debug(
+            "VicoHome token for region %s, endpoint host %s", region, host
+        )
         return auth
 
     async def _async_vicohome_request(
-        self, device: BirdfyDevice, path: str, extra: dict[str, Any] | None = None
+        self,
+        device: BirdfyDevice,
+        path: str,
+        extra: dict[str, Any] | None = None,
+        region: str | None = None,
     ) -> dict[str, Any]:
         """POST to the VicoHome API for one camera; retries once with a fresh token."""
         serial = device.vicohome_serial
         if not serial:
             raise BirdfyError("This camera has no VicoHome serial number")
         for attempt in (1, 2):
-            auth = await self._async_vicohome_auth()
+            auth = await self._async_vicohome_auth(region)
             payload: dict[str, Any] = {
                 "requestId": str(uuid.uuid4()),
                 "language": auth["language"],
@@ -914,7 +950,7 @@ class BirdfyApi:
                 "Authorization": auth["token"],
                 "Accept": "application/json",
                 "Content-Type": "application/json",
-                "X-Nvs-A4x-Region": self._region,
+                "X-Nvs-A4x-Region": auth.get("region") or self._region,
             }
             try:
                 async with self._session.post(
@@ -933,19 +969,58 @@ class BirdfyApi:
                 # Some calls (e.g. wakeupDevice) answer without a data object.
                 return data["data"] if isinstance(data.get("data"), dict) else {}
             _LOGGER.debug(
-                "VicoHome %s not usable: HTTP %s, result=%s",
+                "VicoHome %s not usable: HTTP %s, result=%s, region=%s, "
+                "endpoint host=%s, product=%s",
                 path,
                 status,
                 data.get("result") if isinstance(data, dict) else None,
+                auth.get("region"),
+                urlsplit(auth["endpoint"]).hostname,
+                device.product_code,
             )
-            self._vico = None  # the token may have expired; get a new one
+            # The token may have expired; get a new one for this region.
+            if isinstance(self._vico, dict):
+                self._vico.pop(auth.get("region") or self._region, None)
             if attempt == 1 and (status == 401 or (status == 200 and not ok)):
                 continue
             break
         raise BirdfyError(f"VicoHome rejected {path} (HTTP {status})")
 
     async def _async_vicohome_status(self, device: BirdfyDevice) -> BirdfyStatus:
-        data = await self._async_vicohome_request(device, "/device/selectsingledevice")
+        # A device registered in a different region than the account login
+        # (e.g. productCode M16: login eu-west-1, device us-east-1) is not
+        # known to the login region's VicoHome shard and is rejected there
+        # (result -2132). Keep the current route first, then try the
+        # device's own region.
+        preferred = getattr(self, "_vico_region_by_serial", {}).get(device.serial)
+        regions = [preferred or self._region]
+        for candidate in (self._region, device.device_region):
+            if candidate and candidate not in regions:
+                regions.append(candidate)
+        data = None
+        last_err: BirdfyError | None = None
+        for region in regions:
+            try:
+                data = await self._async_vicohome_request(
+                    device, "/device/selectsingledevice", region=region
+                )
+                _LOGGER.debug(
+                    "VicoHome status ok via region %s (product %s)",
+                    region,
+                    device.product_code,
+                )
+                if not hasattr(self, "_vico_region_by_serial"):
+                    self._vico_region_by_serial = {}
+                self._vico_region_by_serial[device.serial] = region
+                break
+            except BirdfyError as err:
+                last_err = err
+                _LOGGER.debug(
+                    "VicoHome status via region %s failed: %s", region, err
+                )
+        if data is None:
+            assert last_err is not None
+            raise last_err
         battery, rssi, online = (
             data.get("batteryLevel"),
             data.get("signalStrength"),
@@ -954,28 +1029,64 @@ class BirdfyApi:
         _LOGGER.debug(
             "VicoHome status fields: %s", _shape({k: data.get(k) for k in ("isCharging",)})
         )
+        charging = data.get("isCharging")
+        if type(charging) is int and charging in (0, 1):
+            charging = bool(charging)
         return BirdfyStatus(
             battery=battery if type(battery) is int and 0 <= battery <= 100 else None,
+            charging=charging if isinstance(charging, bool) else None,
             wifi_signal=rssi if type(rssi) is int and -127 <= rssi < 0 else None,
             connected=bool(online) if online in (0, 1) and type(online) is int else None,
         )
 
     async def async_vicohome_ticket(self, device: BirdfyDevice) -> dict[str, Any]:
         """Short-lived WebRTC ticket for the live card (never stored or logged)."""
-        # Battery cameras fall asleep between sessions; wake the camera first,
-        # like the VicoHome apps do, or the signaling server hangs up.
-        try:
-            await self._async_vicohome_request(device, "/device/wakeupDevice")
-        except BirdfyError as err:
-            _LOGGER.debug("VicoHome wake-up failed: %s", err)
-        else:
-            _LOGGER.debug("VicoHome wake-up sent to %s", device.name)
-            await asyncio.sleep(VICOHOME_WAKE_DELAY)
-        # The ticket must be the classic one: with "supportUnlimitedWebsocket"
-        # VicoHome answers with a ticket for a different signaling protocol.
-        data = await self._async_vicohome_request(
-            device, "/device/getWebrtcTicket", {"verifyDormancyStatus": True}
-        )
+        # Same region fallback as status: a device registered in another
+        # region than the account login is only known to that region's
+        # VicoHome shard.
+        preferred = getattr(self, "_vico_region_by_serial", {}).get(device.serial)
+        regions = [preferred or self._region]
+        for candidate in (self._region, device.device_region):
+            if candidate and candidate not in regions:
+                regions.append(candidate)
+        data = None
+        last_err: BirdfyError | None = None
+        for region in regions:
+            # Battery cameras fall asleep between sessions; wake the camera
+            # first, like the VicoHome apps do, or the signaling server
+            # hangs up.
+            try:
+                await self._async_vicohome_request(
+                    device, "/device/wakeupDevice", region=region
+                )
+            except BirdfyError as err:
+                _LOGGER.debug("VicoHome wake-up failed: %s", err)
+            else:
+                _LOGGER.debug("VicoHome wake-up sent to %s", device.name)
+                await asyncio.sleep(VICOHOME_WAKE_DELAY)
+            # The ticket must be the classic one: with
+            # "supportUnlimitedWebsocket" VicoHome answers with a ticket
+            # for a different signaling protocol.
+            try:
+                data = await self._async_vicohome_request(
+                    device,
+                    "/device/getWebrtcTicket",
+                    {"verifyDormancyStatus": True},
+                    region=region,
+                )
+            except BirdfyError as err:
+                last_err = err
+                _LOGGER.debug(
+                    "VicoHome ticket via region %s failed: %s", region, err
+                )
+                continue
+            if not hasattr(self, "_vico_region_by_serial"):
+                self._vico_region_by_serial = {}
+            self._vico_region_by_serial[device.serial] = region
+            break
+        if data is None:
+            assert last_err is not None
+            raise last_err
         # Field names and types only, never values.
         _LOGGER.debug("VicoHome ticket fields: %s", _shape(data))
         # Timing and limit settings only (plain numbers, no ids or tokens).
