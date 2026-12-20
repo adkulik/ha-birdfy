@@ -73,9 +73,31 @@ async def async_get_config_entry_diagnostics(
                 "motion_events_today": state.motion_events_today,
                 "has_photo": state.photo is not None,
                 "status": asdict(state.status) if state.status else None,
+                "status_attempted_at": (
+                    state.status_attempted_at.isoformat()
+                    if state.status_attempted_at
+                    else None
+                ),
                 "status_fetched_at": (
                     state.status_fetched_at.isoformat() if state.status_fetched_at else None
                 ),
+                "status_route": {
+                    "route": state.status_route,
+                    "attempts": [
+                        attempt.as_dict() for attempt in state.status_route_attempts
+                    ],
+                    "attempted_at": (
+                        state.status_attempted_at.isoformat()
+                        if state.status_attempted_at
+                        else None
+                    ),
+                    "fetched_at": (
+                        state.status_fetched_at.isoformat()
+                        if state.status_fetched_at
+                        else None
+                    ),
+                    "fields": list(state.status_fields),
+                },
                 "species_today": state.species_today(),
                 "last_visit_species": last.species if last else None,
                 "recent_status_counts": status_counts,

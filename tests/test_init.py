@@ -350,13 +350,11 @@ async def test_live_start_asks_relay_again():
 async def test_status_entities_media_and_video_view(hass, hass_client):
     from homeassistant.setup import async_setup_component
     from homeassistant.components import media_source
-    from custom_components.birdfy_connect.api import BirdfyStatus
-
     assert await async_setup_component(hass, "media_source", {})
     cam = BirdfyDevice(serial="SN9", name="Etető", raw={
         "serialNumber": "SN9", "deviceName": "Etető", "groupId": "G1",
         "iotEndpoint": "x-ats.iot.eu-central-1.amazonaws.com", "onIot": True})
-    status = BirdfyStatus(battery=91, charging=True, low_power=False, voltage=4.09,
+    status = api_mod_status(battery=91, charging=True, low_power=False, voltage=4.09,
                           battery_temperature=10, wifi_signal=-67, connected=True)
     events = [ev("v1", "Great Tit", 60)]
     p = "custom_components.birdfy_connect.api.BirdfyApi"
@@ -528,9 +526,11 @@ async def test_vicohome_camera(hass, hass_ws_client):
             x.stop()
 
 
-def api_mod_status(**kw):
-    from custom_components.birdfy_connect.api import BirdfyStatus
-    return BirdfyStatus(**kw)
+def api_mod_status(route="aws_iot", attempts=None, fields=None, **kw):
+    from custom_components.birdfy_connect.api import BirdfyStatus, BirdfyStatusResult
+    return BirdfyStatusResult(
+        status=BirdfyStatus(**kw), route=route,
+        attempts=list(attempts or []), fields=list(fields or []))
 
 
 async def test_visits_ws_and_photo_view(hass, hass_ws_client, hass_client):
@@ -645,6 +645,131 @@ async def test_both_lenses_videos(hass, hass_client):
         assert r.status == 302 and r.headers["Location"] == clips[1]
         r = await client.get(f"/api/{DOMAIN}/video/{serial}/v1", allow_redirects=False)
         assert r.status == 302 and r.headers["Location"] == clips[0]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()
+
+
+async def test_vicohome_unsupported_entities_removed_and_diagnostics(hass):
+    from homeassistant.helpers import entity_registry as er
+    from custom_components.birdfy_connect.api import StatusRouteAttempt
+
+    cam = BirdfyDevice(serial="SM16", name="Feeder", raw={
+        "serialNumber": "SM16", "deviceName": "Feeder", "productCode": "M16",
+        "addxSn": "AXM16", "onAddx": True, "iotEndpoint": "x.iot",
+        "iotRegion": "us-east-1", "groupId": 1})
+    attempts = [
+        StatusRouteAttempt(route="vicohome", region="eu-west-1", result="error",
+                           category="rejected", code=-2132, http_status=200),
+        StatusRouteAttempt(route="vicohome", region="us-east-1", result="ok", code=0),
+    ]
+    status = AsyncMock(return_value=api_mod_status(
+        route="vicohome", attempts=attempts,
+        fields=["batteryLevel", "isCharging", "signalStrength", "online"],
+        battery=68, charging=True, wifi_signal=-55, connected=True))
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[cam])),
+        patch(f"{p}.async_get_status", status),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="m16", data={
+        CONF_EMAIL: "m16@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    # Entries created by an older version for fields VicoHome never reports.
+    registry.async_get_or_create(
+        "binary_sensor", DOMAIN, "SM16_low_battery", config_entry=entry)
+    registry.async_get_or_create(
+        "sensor", DOMAIN, "SM16_battery_temperature", config_entry=entry)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        entries = er.async_entries_for_config_entry(registry, entry.entry_id)
+        unique_ids = {e.unique_id for e in entries}
+        assert "SM16_low_battery" not in unique_ids
+        assert "SM16_battery_temperature" not in unique_ids
+        assert "SM16_battery" in unique_ids
+        assert "SM16_charging" in unique_ids
+        assert "SM16_cloud_connection" in unique_ids
+        assert hass.states.get("sensor.feeder_battery").state == "68"
+
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        route = diag["devices"][0]["status_route"]
+        assert route["route"] == "vicohome"
+        assert route["attempts"] == [a.as_dict() for a in attempts]
+        assert route["fields"] == [
+            "batteryLevel", "isCharging", "signalStrength", "online"]
+        assert route["attempted_at"] == diag["devices"][0]["status_attempted_at"]
+        assert route["fetched_at"] == diag["devices"][0]["status_fetched_at"]
+        assert route["attempted_at"] is not None and route["fetched_at"] is not None
+        assert "SM16" not in str(route) and "AXM16" not in str(route)
+        assert "x.iot" not in str(route)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()
+
+
+async def test_status_attempt_and_success_timestamps(hass):
+    from custom_components.birdfy_connect.api import BirdfyError, StatusRouteAttempt
+
+    cam = BirdfyDevice(serial="SB2", name="Bamboo", raw={
+        "serialNumber": "SB2", "deviceName": "Bamboo", "productCode": "O01",
+        "addxSn": "AX2"})
+    status = AsyncMock(return_value=api_mod_status(
+        route="vicohome", fields=["batteryLevel"], battery=77, connected=True))
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[cam])),
+        patch(f"{p}.async_get_status", status),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="times", data={
+        CONF_EMAIL: "t@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        state = coordinator.states["SB2"]
+        assert state.status_attempted_at is not None
+        assert state.status_fetched_at is not None
+        assert status.await_count == 1
+
+        # The refresh interval counts from the attempt, not the last success.
+        fetched = dt_util.utcnow() - timedelta(hours=1)
+        state.status_fetched_at = fetched
+        state.status_attempted_at = dt_util.utcnow()
+        await coordinator._async_update_status(state)
+        assert status.await_count == 1
+
+        # A failure updates the attempt (and route attempts), not the success.
+        err = BirdfyError("rejected", category="rejected", code=-2132, http_status=200)
+        err.status_route = "vicohome"
+        err.status_attempts = [StatusRouteAttempt(
+            route="vicohome", region="eu-west-1", result="error",
+            category="rejected", code=-2132, http_status=200)]
+        coordinator.api.async_get_status = AsyncMock(side_effect=err)
+        state.status_attempted_at = dt_util.utcnow() - timedelta(minutes=16)
+        before = dt_util.utcnow()
+        await coordinator._async_update_status(state)
+        assert state.status_attempted_at >= before
+        assert state.status_fetched_at == fetched
+        assert state.status_fields == ["batteryLevel"]  # last success retained
+        assert state.status_route_attempts == err.status_attempts
+
+        # A later success updates the fetched time and fields.
+        coordinator.api.async_get_status = AsyncMock(return_value=api_mod_status(
+            route="vicohome", fields=["batteryLevel", "online"],
+            battery=76, connected=True))
+        state.status_attempted_at = dt_util.utcnow() - timedelta(minutes=16)
+        await coordinator._async_update_status(state)
+        assert state.status_fetched_at > fetched
+        assert state.status_fields == ["batteryLevel", "online"]
         assert await hass.config_entries.async_unload(entry.entry_id)
     finally:
         for x in patches:
