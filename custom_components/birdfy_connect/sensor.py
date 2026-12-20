@@ -125,6 +125,8 @@ async def async_setup_entry(
         for serial, state in coordinator.states.items()
         for description in SENSORS
         if not description.status or state.device.has_status
+        # The VicoHome status route never reports a battery temperature.
+        if not (state.device.is_vicohome and description.key == "battery_temperature")
     )
 
 

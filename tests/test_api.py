@@ -121,10 +121,20 @@ async def test_flow(fake, aiohttp_client_session=None):
                                      "iotEndpoint": fake["host"], "iotRegion": "eu-central-1",
                                      "onIot": True, "currentFirmware": "4937112357"})
         assert cam.has_status and cam.firmware == "4937112357"
-        status = await api.async_get_status(cam)
+        result = await api.async_get_status(cam)
+        status = result.status
         assert status.battery == 91 and status.voltage == 4.09 and status.charging is True
         assert status.low_power is False and status.battery_temperature == 10
         assert status.wifi_signal == -67 and status.connected is True
+        assert result.route == "aws_iot"
+        assert [a.as_dict() for a in result.attempts] == [{
+            "route": "aws_iot", "region": "eu-central-1", "result": "ok",
+            "http_status": 200, "thing_name": "serialNumber"}]
+        assert result.fields == [
+            "connected", "battery.capCur", "battery.capMax", "battery.charging",
+            "battery.lowpower", "battery.temperature", "battery.voltage",
+            "netStatus.wifiSignalStrength"]
+        assert "must-not-leak" not in str(result.fields)
         await api.async_get_status(cam)
         assert fake["sts"] == 1  # keys are reused until they near expiry
 
@@ -267,8 +277,11 @@ async def test_vicohome_status_and_ticket():
     api._session = MagicMock(post=post)
     token = AsyncMock(return_value={"token": "T", "endpoint": "https://api-us.vicohome.io"})
     with _patch.object(BirdfyApi, "_get", token):
-        status = await api.async_get_status(dev)
+        result = await api.async_get_status(dev)
+        status = result.status
         assert (status.battery, status.wifi_signal, status.connected) == (87, -61, True)
+        assert result.route == "vicohome"
+        assert result.fields == ["batteryLevel", "signalStrength", "online"]
         assert token.await_count == 2  # re-exchanged after the rejection
         url, body, headers = calls[-1]
         assert url == "https://api-us.vicohome.io/device/selectsingledevice"
@@ -303,17 +316,26 @@ def test_vicohome_detected_by_onaddx():
 
 async def test_vicohome_status_falls_back_to_iot():
     from unittest.mock import AsyncMock, patch as _patch
-    from custom_components.birdfy_connect.api import BirdfyDevice, BirdfyError, BirdfyStatus
+    from custom_components.birdfy_connect.api import BirdfyDevice, BirdfyError, StatusRouteAttempt
 
     dev = BirdfyDevice.from_api({"serialNumber": "S2", "productCode": "L14", "addxSn": "AX2",
                                  "onAddx": True, "iotEndpoint": "x.iot", "groupId": 1})
     api = BirdfyApi.__new__(BirdfyApi)
-    shadow = BirdfyStatus(battery=50)
-    with _patch.object(BirdfyApi, "_async_vicohome_status", AsyncMock(side_effect=BirdfyError("x"))), \
+    vico_err = BirdfyError("x", category="rejected", code=-2132, http_status=200)
+    vico_err.status_route = "vicohome"
+    vico_err.status_attempts = [StatusRouteAttempt(
+        route="vicohome", region="eu-west-1", result="error",
+        category="rejected", code=-2132, http_status=200)]
+    with _patch.object(BirdfyApi, "_async_vicohome_status", AsyncMock(side_effect=vico_err)), \
          _patch.object(BirdfyApi, "_async_iot_credentials", AsyncMock(side_effect=BirdfyError("iot"))) as iot:
-        with pytest.raises(BirdfyError, match="iot"):
+        with pytest.raises(BirdfyError, match="iot") as raised:
             await api.async_get_status(dev)
         assert iot.await_count == 1  # tried AWS IoT after VicoHome failed
+        # Both routes are preserved, in order, without identifiers/endpoints.
+        assert [(a.route, a.result) for a in raised.value.status_attempts] == [
+            ("vicohome", "error"), ("aws_iot", "error")]
+        assert "AX2" not in str([a.as_dict() for a in raised.value.status_attempts])
+        assert "x.iot" not in str([a.as_dict() for a in raised.value.status_attempts])
 
 
 async def test_vicohome_status_region_fallback():
@@ -345,10 +367,17 @@ async def test_vicohome_status_region_fallback():
     api._session = MagicMock(post=post)
     token = AsyncMock(return_value={"token": "T", "endpoint": "https://api-us.vicohome.io"})
     with _patch.object(BirdfyApi, "_get", token):
-        status = await api.async_get_status(dev)
+        result = await api.async_get_status(dev)
+        status = result.status
         assert (status.battery, status.charging, status.connected) == (68, True, True)
+        assert [a.as_dict() for a in result.attempts] == [
+            {"route": "vicohome", "region": "eu-west-1", "result": "error",
+             "category": "rejected", "code": -2132, "http_status": 200},
+            {"route": "vicohome", "region": "us-east-1", "result": "ok", "code": 0},
+        ]
+        assert result.fields == ["batteryLevel", "isCharging", "signalStrength", "online"]
         assert regions[:2] == ["eu-west-1", "eu-west-1"]  # login region first
         assert regions[2] == "us-east-1"  # then the device's own region
-        status = await api.async_get_status(dev)
+        status = (await api.async_get_status(dev)).status
         assert status.charging is False  # integer isCharging mapped
         assert regions[3] == "us-east-1"  # remembered: straight to device region

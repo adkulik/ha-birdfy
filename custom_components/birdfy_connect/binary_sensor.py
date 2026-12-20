@@ -55,6 +55,8 @@ async def async_setup_entry(
         for serial, state in coordinator.states.items()
         if state.device.has_status
         for description in BINARY_SENSORS
+        # The VicoHome status route never reports a low-battery flag.
+        if not (state.device.is_vicohome and description.key == "low_battery")
     )
 
 

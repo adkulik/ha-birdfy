@@ -13,7 +13,15 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .species import available_languages, load_language, resolve_language, translate
-from .api import BirdfyApi, BirdfyAuthError, BirdfyDevice, BirdfyError, BirdfyEvent, BirdfyStatus
+from .api import (
+    BirdfyApi,
+    BirdfyAuthError,
+    BirdfyDevice,
+    BirdfyError,
+    BirdfyEvent,
+    BirdfyStatus,
+    StatusRouteAttempt,
+)
 from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SPECIES_LANGUAGE,
@@ -46,7 +54,11 @@ class BirdfyDeviceState:
     photo_event: BirdfyEvent | None = None
     photo_attempts: dict[str, int] = field(default_factory=dict)
     status: BirdfyStatus | None = None
-    status_fetched_at: datetime | None = None
+    status_attempted_at: datetime | None = None
+    status_fetched_at: datetime | None = None  # last successful fetch
+    status_route: str | None = None
+    status_route_attempts: list[StatusRouteAttempt] = field(default_factory=list)
+    status_fields: list[str] = field(default_factory=list)  # last success, names only
 
     @property
     def visits_today(self) -> int:
@@ -205,12 +217,24 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         if not state.device.has_status:
             return
         now = dt_util.utcnow()
-        if state.status_fetched_at and now - state.status_fetched_at < STATUS_REFRESH_INTERVAL:
+        if (
+            state.status_attempted_at
+            and now - state.status_attempted_at < STATUS_REFRESH_INTERVAL
+        ):
             return
-        state.status_fetched_at = now
+        state.status_attempted_at = now
         try:
-            state.status = await self.api.async_get_status(state.device)
-        except BirdfyAuthError:
-            raise
+            result = await self.api.async_get_status(state.device)
         except BirdfyError as err:
+            if err.status_attempts:
+                state.status_route = err.status_route
+                state.status_route_attempts = list(err.status_attempts)
+            if isinstance(err, BirdfyAuthError):
+                raise
             _LOGGER.debug("%s: could not read the camera status: %s", state.device.name, err)
+            return
+        state.status = result.status
+        state.status_fetched_at = dt_util.utcnow()
+        state.status_route = result.route
+        state.status_route_attempts = list(result.attempts)
+        state.status_fields = list(result.fields)
