@@ -184,6 +184,7 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
         serial = self._serial
         session = _Session(sensor=self._sensor, external_id=str(uuid.uuid4()))
         self._sessions[session_id] = session
+        self.state_data.live_sessions.add(session_id)
         try:
             start = asyncio.create_task(api.async_live_start(serial, self._sensor))
             try:
@@ -201,13 +202,13 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
                 serial, self._sensor, session.session_key, session.external_id, offer
             )
         except BirdfyLiveUnsupported as err:
-            self._sessions.pop(session_id, None)
+            self._forget_session(session_id)
             self._disable_live(str(err))
             send_message(WebRTCError("birdfy_live_unsupported", str(err)))
             return
         except BirdfyError as err:
             _LOGGER.warning("Birdfy live view could not start: %s", err)
-            self._sessions.pop(session_id, None)
+            self._forget_session(session_id)
             if session.session_key:
                 self.hass.async_create_task(self._async_close(session))
             send_message(WebRTCError("birdfy_live_error", str(err)))
@@ -248,8 +249,13 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
             session.candidates.append(candidate)
 
     @callback
+    def _forget_session(self, session_id: str) -> _Session | None:
+        self.state_data.live_sessions.discard(session_id)
+        return self._sessions.pop(session_id, None)
+
+    @callback
     def close_webrtc_session(self, session_id: str) -> None:
-        session = self._sessions.pop(session_id, None)
+        session = self._forget_session(session_id)
         if session is None:
             return
         session.closed = True

@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import aiohttp
+from yarl import URL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +40,10 @@ CENTRAL_API = "https://centralapi.nvts.co"
 PLAY_API = "https://api2.netvue.co"
 MEDIA_BACKEND = "fused-v1"
 
+# Recordings of a nest box story are listed in pages, up to this many.
+STORY_PAGE_SIZE = 50
+STORY_MAX_PAGES = 10
+
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
 # Agora App ID of the Birdfy web app (my.birdfy.com), published in its public
@@ -50,8 +55,10 @@ AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
 
 # Product codes (device list "productCode") by number of lenses. Unknown codes
 # get the second-lens live view too, but disabled by default.
-DUAL_LENS_PRODUCTS = frozenset({"N11"})  # Birdfy Feeder 2 Pro
+DUAL_LENS_PRODUCTS = frozenset({"N11", "N01"})  # Birdfy Feeder 2 Pro, Birdfy Nest
 SINGLE_LENS_PRODUCTS = frozenset({"O32", "O01"})  # Birdfy Feeder (original), Bamboo Mini
+# Nest boxes record "Stories" (a nesting season) instead of bird visits.
+NEST_PRODUCTS = frozenset({"N01"})  # Birdfy Nest
 # Product codes whose status and live view run on the VicoHome (Addx) cloud
 # instead of AWS IoT and the Birdfy relay/Agora. Other models are detected by
 # the device's "onAddx" flag (e.g. the Birdfy Feeder L14).
@@ -98,6 +105,11 @@ VICOHOME_TICKET_FIELDS = (
 )
 
 
+# Capability bits the Birdfy app reads from the device's "ability" masks.
+ABILITY_CN_LIGHT = 1 << 10
+ABILITY_CN2_SIREN = 1 << 30
+
+
 def _swap_domain(url: str) -> str:
     """Return the netvue.co twin of an nvts.co URL (others unchanged)."""
     parts = urlsplit(url)
@@ -122,8 +134,9 @@ def _sigv4_headers(
     secret_key: str,
     session_token: str,
     now: datetime | None = None,
+    body: bytes = b"",
 ) -> dict[str, str]:
-    """AWS Signature V4 headers for a body-less request to AWS IoT data."""
+    """AWS Signature V4 headers for a request to AWS IoT data."""
     parts = urlsplit(url)
     host = parts.netloc
     now = now or datetime.now(UTC)
@@ -136,11 +149,12 @@ def _sigv4_headers(
     canonical = "\n".join(
         [
             method,
-            parts.path or "/",
+            # Every AWS service except S3 signs the path encoded once more.
+            quote(parts.path or "/", safe="/-_.~"),
             parts.query,
             canonical_headers,
             signed_headers,
-            hashlib.sha256(b"").hexdigest(),
+            hashlib.sha256(body).hexdigest(),
         ]
     )
     scope = f"{day}/{region}/{IOT_SERVICE}/aws4_request"
@@ -234,7 +248,7 @@ def _own_photos_first(urls: list[str], event: BirdfyEvent) -> tuple[list[str], i
 _STREAM_RE = re.compile(r"_(\d{1,2})\.mp4$", re.IGNORECASE)
 
 
-def _stream_number(url: str) -> int:
+def stream_number(url: str) -> int:
     """The lens number at the end of a clip's file name (unknown sorts last)."""
     match = _STREAM_RE.search(url.split("?", 1)[0])
     return int(match.group(1)) if match else 99
@@ -304,6 +318,11 @@ class BirdfyDevice:
         return None
 
     @property
+    def is_nest(self) -> bool:
+        """True for nest boxes, whose recordings are Stories instead of visits."""
+        return self.product_code in NEST_PRODUCTS
+
+    @property
     def vicohome_serial(self) -> str | None:
         """The camera's VicoHome (Addx) serial number, if it has one."""
         value = self.raw.get("addxSn")
@@ -319,6 +338,30 @@ class BirdfyDevice:
             or self.product_code in VICOHOME_PRODUCTS
             or not self.iot_endpoint
         )
+
+    def _ability(self, group: str) -> int:
+        """One of the camera's capability bit masks (CN, CN2 or VI), 0 if unknown."""
+        ability = self.raw.get("ability")
+        if isinstance(ability, str):
+            try:
+                ability = json.loads(ability.replace('\\"', '"'))
+            except ValueError:
+                return 0
+        value = ability.get(group) if isinstance(ability, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    @property
+    def can_control(self) -> bool:
+        """True when the camera takes commands through AWS IoT."""
+        return not self.is_vicohome and self.has_status
+
+    @property
+    def has_siren(self) -> bool:
+        return self.can_control and bool(self._ability("CN2") & ABILITY_CN2_SIREN)
+
+    @property
+    def has_light(self) -> bool:
+        return self.can_control and bool(self._ability("CN") & ABILITY_CN_LIGHT)
 
     @property
     def has_status(self) -> bool:
@@ -346,6 +389,76 @@ class BirdfyDevice:
             ),
             raw=data,
         )
+
+
+def _seconds(value: Any) -> float | None:
+    """A Birdfy time (milliseconds or seconds) in seconds, None if missing."""
+    number = _num(value)
+    if number is None or number <= 0:
+        return None
+    return number / 1000 if number > 10**11 else float(number)
+
+
+@dataclass
+class BirdfyStory:
+    """One nesting season recorded by a nest box."""
+
+    story_id: str
+    name: str | None
+    start: float | None  # seconds since epoch
+    end: float | None
+
+    @classmethod
+    def from_api(cls, data: Any) -> BirdfyStory | None:
+        if not isinstance(data, dict) or data.get("storyId") in (None, "", 0):
+            return None
+        name = data.get("storyName") or data.get("detectObjectName")
+        return cls(
+            story_id=str(data["storyId"]),
+            name=name if isinstance(name, str) else None,
+            start=_seconds(data.get("storyStartTime")),
+            end=_seconds(data.get("storyEndTime")),
+        )
+
+
+@dataclass
+class BirdfyStoryMoment:
+    """One recording of a story, with a file per camera of the nest box."""
+
+    moment_id: str
+    timestamp: float  # seconds since epoch
+    labels: list[str]
+    # Playable without a login, so never logged, stored or put in diagnostics.
+    files: list[str] = field(default_factory=list, repr=False)
+
+    @classmethod
+    def from_api(cls, data: Any) -> BirdfyStoryMoment | None:
+        timestamp = _seconds(data.get("eventTime")) if isinstance(data, dict) else None
+        if timestamp is None:
+            return None
+        files: list[str] = []
+        for value in data.get("eventFileList") or []:
+            url = _story_url(value)
+            if url and url not in files:
+                files.append(url)
+        labels: list[str] = []
+        for item in data.get("objects") or []:
+            label = item.get("desc") if isinstance(item, dict) else None
+            if isinstance(label, str) and label and label not in labels:
+                labels.append(label)
+        return cls(str(data["eventTime"]), timestamp, labels, sorted(files, key=stream_number))
+
+
+def _story_url(value: Any) -> str | None:
+    """The link of a story file, given as a link or as a "bucket:key" pair."""
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith("https://"):
+        return value
+    bucket, separator, key = value.partition(":")
+    if separator and key and re.fullmatch(r"nvs-[a-z0-9-]+", bucket):
+        return f"https://cdn-{bucket}{FALLBACK_DOMAIN}/{quote(key.lstrip('/'))}"
+    return None
 
 
 # Labels Birdfy uses for a bird whose species it could not identify.
@@ -388,6 +501,7 @@ class BirdfyStatus:
     battery_temperature: float | None = None  # degrees Celsius
     wifi_signal: int | None = None  # dBm
     connected: bool | None = None
+    light: bool | None = None
 
     @classmethod
     def from_shadow(cls, shadow: dict[str, Any]) -> BirdfyStatus:
@@ -420,6 +534,7 @@ class BirdfyStatus:
             battery_temperature=_num(battery.get("temperature")),
             wifi_signal=int(rssi) if rssi is not None else None,
             connected=connected if isinstance(connected, bool) else None,
+            light=reported.get("light") if isinstance(reported.get("light"), bool) else None,
         )
 
 
@@ -479,6 +594,8 @@ def _shadow_status_fields(shadow: dict[str, Any]) -> list[str]:
     net = reported.get("netStatus") if isinstance(reported.get("netStatus"), dict) else {}
     if "wifiSignalStrength" in net:
         fields.append("netStatus.wifiSignalStrength")
+    if "light" in reported:
+        fields.append("light")
     return fields
 
 
@@ -621,6 +738,7 @@ class BirdfyApi:
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
         self._fallback = False
         self._sts: dict[str, tuple[dict[str, str], float]] = {}
+        self._local_keys: dict[str, str] = {}
         self._vico: dict[str, tuple[dict[str, str], float]] = {}
         self._vico_region_by_serial: dict[str, str] = {}
 
@@ -878,7 +996,7 @@ class BirdfyApi:
                 # Birdfy lists the clips in no fixed order; the file name ends
                 # in the lens number ("…_2304_1296_0.mp4" = main lens), which
                 # the Birdfy web app sorts by too.
-                return sorted(urls, key=_stream_number)
+                return sorted(urls, key=stream_number)
         return []
 
     async def async_get_event_video_url(
@@ -887,6 +1005,83 @@ class BirdfyApi:
         """A fresh link to one of the event's clips (default: the main lens)."""
         urls = await self.async_get_event_video_urls(serial, event)
         return urls[index] if 0 <= index < len(urls) else None
+
+    # --- Stories of nest boxes ---
+
+    async def _async_story_get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        data = _unwrap(await self._get(f"{CENTRAL_API}/story/{path}", params=params))
+        _LOGGER.debug("Story %s: %s", path, _shape(data))
+        if not isinstance(data, dict):
+            raise BirdfyError("Unexpected Stories response")
+        return data
+
+    async def async_get_stories(self, serial: str) -> list[BirdfyStory]:
+        """The current and earlier stories of a nest box, newest first."""
+        current = await self._async_story_get("detail", {"serialNumber": serial})
+        history = await self._async_story_get("history/list", {"serialNumber": serial})
+        stories: dict[str, BirdfyStory] = {}
+        for item in (current, *(history.get("stories") or [])):
+            story = BirdfyStory.from_api(item)
+            if story:
+                stories.setdefault(story.story_id, story)
+        return sorted(stories.values(), key=lambda story: story.start or 0, reverse=True)
+
+    async def async_get_story_moments(
+        self, serial: str, story_id: str
+    ) -> list[BirdfyStoryMoment]:
+        """The recordings of a story, newest first."""
+        moments: dict[str, BirdfyStoryMoment] = {}
+        params: dict[str, Any] = {
+            "serialNumber": serial, "storyId": story_id, "limit": STORY_PAGE_SIZE,
+        }
+        for _ in range(STORY_MAX_PAGES):
+            data = await self._async_story_get("moments/list", params)
+            for item in data.get("moments") or []:
+                moment = BirdfyStoryMoment.from_api(item)
+                if moment:
+                    moments.setdefault(moment.moment_id, moment)
+            key = data.get("startKey")
+            if isinstance(key, dict) and key:
+                key = json.dumps(key, separators=(",", ":"))
+            if not key or str(key) == params.get("startKey"):
+                break
+            params["startKey"] = str(key)
+        return sorted(moments.values(), key=lambda moment: moment.timestamp, reverse=True)
+
+    async def async_story_layout(self, serial: str) -> dict[str, Any]:
+        """The layout of the Stories responses for diagnostics (never their values)."""
+        layout: dict[str, Any] = {}
+        try:
+            detail = await self._async_story_get("detail", {"serialNumber": serial})
+            layout["detail"] = _shape(detail)
+            history = await self._async_story_get("history/list", {"serialNumber": serial})
+            layout["history"] = _shape(history)
+            stories = [
+                story
+                for item in (detail, *(history.get("stories") or []))
+                if (story := BirdfyStory.from_api(item))
+            ]
+            layout["stories"] = len({story.story_id for story in stories})
+            if stories:
+                data = await self._async_story_get(
+                    "moments/list",
+                    {"serialNumber": serial, "storyId": stories[0].story_id, "limit": 5},
+                )
+                layout["moments"] = _shape(data)
+                files = [
+                    value
+                    for item in data.get("moments") or []
+                    if isinstance(item, dict)
+                    for value in item.get("eventFileList") or []
+                ]
+                layout["files"] = {
+                    "total": len(files),
+                    "links": sum(str(value).startswith("https://") for value in files),
+                    "usable": sum(_story_url(value) is not None for value in files),
+                }
+        except BirdfyError as err:
+            layout["error"] = str(err)
+        return layout
 
     # --- Camera status (battery, Wi-Fi) from the AWS IoT device shadow ---
 
@@ -1019,6 +1214,7 @@ class BirdfyApi:
                 device.iot_region,
             )
             if status == 200 and isinstance(data, dict):
+                self._remember_local_key(device, data)
                 attempts.append(
                     StatusRouteAttempt(
                         route="aws_iot",
@@ -1057,6 +1253,93 @@ class BirdfyApi:
         err.status_route = "aws_iot"
         err.status_attempts = attempts
         raise err
+
+    # --- Camera commands (siren, light) through AWS IoT ---
+
+    def _remember_local_key(self, device: BirdfyDevice, shadow: dict[str, Any]) -> None:
+        """Keep the key that authorizes commands, in memory only (never logged)."""
+        state = shadow.get("state")
+        reported = state.get("reported") if isinstance(state, dict) else None
+        key = reported.get("localKey") if isinstance(reported, dict) else None
+        if isinstance(key, str) and key:
+            self._local_keys[device.serial] = key
+
+    async def async_set_siren(
+        self, device: BirdfyDevice, on: bool, duration: int | None = None
+    ) -> None:
+        """Start or stop the siren; duration is in seconds (default: the camera's own)."""
+        ring: dict[str, Any] = {"on": on}
+        if on and duration is not None:
+            ring["duration"] = duration * 1000  # the camera expects milliseconds
+        await self._async_send_control(device, {"buzzer_ring": ring})
+
+    async def async_set_light(self, device: BirdfyDevice, on: bool) -> None:
+        """Turn the camera's light on or off."""
+        await self._async_send_control(device, {"light": on})
+
+    async def _async_send_control(self, device: BirdfyDevice, command: dict[str, Any]) -> None:
+        """Publish a command to the camera, the way the Birdfy apps do.
+
+        A successful call means AWS accepted the command; the camera itself
+        does not answer.
+        """
+        if not device.can_control:
+            raise BirdfyError("This camera does not take commands", category="unsupported")
+        if device.serial not in self._local_keys:
+            await self._async_iot_status(device, [])
+        token = self._local_keys.get(device.serial)
+        if token is None:
+            raise BirdfyError("The camera did not report its control key", category="no_key")
+
+        body = json.dumps(
+            {
+                "clientId": str(uuid.uuid4()),
+                "messageId": str(uuid.uuid4()),
+                "replyTo": "",
+                "version": "1",
+                "payload": {"token": token, **command},
+            }
+        ).encode()
+        topic = quote(f"dc/{device.serial}/control", safe="")
+        url = f"{IOT_SCHEME}://{device.iot_endpoint}/topics/{topic}?qos=0"
+        status = None
+        for _ in range(2):
+            keys = await self._async_iot_credentials(str(device.group_id))
+            headers = _sigv4_headers(
+                "POST",
+                url,
+                device.iot_region,
+                keys["accessKeyId"],
+                keys["secretAccessKey"],
+                keys["sessionToken"],
+                body=body,
+            )
+            try:
+                async with self._session.post(
+                    URL(url, encoded=True),
+                    data=body,
+                    headers={**headers, "Content-Type": "application/json"},
+                    timeout=REQUEST_TIMEOUT,
+                ) as resp:
+                    status = resp.status
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise BirdfyError(
+                    f"Command failed: {type(err).__name__}",
+                    category="request_failed",
+                    code=type(err).__name__,
+                ) from err
+            if status == 200:
+                return
+            if status not in (401, 403):
+                break
+            # The keys may have been revoked early: try once with new ones.
+            self._sts.pop(str(device.group_id), None)
+        raise BirdfyError(
+            f"HTTP {status} from AWS IoT",
+            category="http_error",
+            code=status,
+            http_status=status,
+        )
 
     # --- VicoHome (Addx) cloud: status and live view of e.g. the Bamboo Mini ---
 

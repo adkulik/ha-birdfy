@@ -19,7 +19,9 @@ PLATFORMS: list[Platform] = [
     Platform.CAMERA,
     Platform.EVENT,
     Platform.IMAGE,
+    Platform.LIGHT,
     Platform.SENSOR,
+    Platform.SIREN,
 ]
 
 

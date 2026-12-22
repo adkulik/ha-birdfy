@@ -104,6 +104,16 @@
       "cloud_connection": {
         "name": "Felhőkapcsolat"
       }
+    },
+    "light": {
+      "light": {
+        "name": "Lámpa"
+      }
+    },
+    "siren": {
+      "siren": {
+        "name": "Sziréna"
+      }
     }
   }
 }

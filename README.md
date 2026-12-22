@@ -33,6 +33,8 @@ For each camera on the account:
 | `sensor.<camera>_battery_voltage` | Battery voltage (diagnostic, disabled by default) |
 | `sensor.<camera>_wi_fi_signal` | Wi-Fi signal strength in dBm (diagnostic, disabled by default) |
 | `binary_sensor.<camera>_cloud_connection` | Whether the camera is connected to the Birdfy cloud (diagnostic) |
+| `siren.<camera>_siren` | Sounds the camera's siren, with an optional `duration` in seconds. Only on cameras that have one, see [Siren and light](#siren-and-light) |
+| `light.<camera>_light` | The camera's light. It goes out by itself when the camera falls asleep. Only on cameras that have one |
 
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
@@ -65,6 +67,10 @@ clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
   dual-lens cameras both lenses' photos), so you can pick the nicest shot.
   On dual-lens cameras a visit in **Videos** opens the same way, with the clip
   of each lens (the second lens's clip is the second one).
+- **Birdfy Nest (experimental):** nest boxes record Stories instead of visits.
+  Media → **Birdfy** → nest → **Stories** lists each story and its recordings,
+  with the clips of the inside and outside camera. Nothing is requested from
+  Birdfy until you open the folder.
 - **`video` attribute** (`media-source://…`): play it on a media player, e.g.
   `media_player.play_media` with `media_content_id: "{{ state_attr('sensor.feeder_last_visitor', 'video') }}"`
   and `media_content_type: video/mp4`.
@@ -180,11 +186,34 @@ for any Birdfy camera.
 | Birdfy Feeder (VicoHome) | `M16` | ✅ | ? (status via the device's own region, thanks @m4tthall73) |
 | Birdfy Cam 4K | `Q95` | ✅ | ? |
 | Birdfy Feeder Metal | `O34`, `O20` | ✅ | ? |
-| Birdfy Nest (wooden nest box) | `N01` | Battery and Wi-Fi only (its "Stories" are only in the Birdfy mobile app, not in the cloud API the integration uses) | ? |
+| Birdfy Nest (wooden nest box) | `N01` | Battery, Wi-Fi and 🧪 Stories in the media browser (experimental); no visits, as the nest records Stories instead | ✅ inside camera, ? outside camera |
 | Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).
 Cameras with `"onAddx": true` there use the VicoHome path automatically.
+
+## Siren and light
+
+Cameras with a built-in siren or light get a `siren` and a `light` entity. The
+integration checks the camera's own capability list, so nothing appears on models
+without them. Confirmed on the Feeder 2 Pro (`N11`); cameras on the VicoHome cloud
+(`L14`, `M16`, `O01`) are controlled in a different way and are not supported yet.
+
+- The camera does not report whether its siren is sounding. The entity goes back
+  to off when the siren's time is up (about 10 seconds without a `duration`).
+- The camera mutes its microphone while the siren sounds.
+- Both also work while the camera is asleep, so you can use them in automations.
+- The light goes out by itself when the camera falls asleep, about 10 seconds
+  after the command. It stays on while someone watches the live view.
+
+```yaml
+actions:
+  - action: siren.turn_on
+    target:
+      entity_id: siren.feeder_siren
+    data:
+      duration: 5
+```
 
 ## Security and privacy
 

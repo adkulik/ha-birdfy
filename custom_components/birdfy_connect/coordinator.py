@@ -53,6 +53,7 @@ class BirdfyDeviceState:
     photo: bytes | None = None
     photo_event: BirdfyEvent | None = None
     photo_attempts: dict[str, int] = field(default_factory=dict)
+    live_sessions: set[str] = field(default_factory=set)  # open live views in HA
     status: BirdfyStatus | None = None
     status_attempted_at: datetime | None = None
     status_fetched_at: datetime | None = None  # last successful fetch
@@ -238,3 +239,13 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         state.status_route = result.route
         state.status_route_attempts = list(result.attempts)
         state.status_fields = list(result.fields)
+
+    async def async_refresh_status(self, serial: str) -> None:
+        """Read the camera status now instead of at the next regular read."""
+        state = self.states[serial]
+        state.status_attempted_at = None
+        try:
+            await self._async_update_status(state)
+        except BirdfyError as err:
+            _LOGGER.debug("Could not refresh the camera status: %s", err)
+        self.async_update_listeners()
