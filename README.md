@@ -33,6 +33,8 @@ For each camera on the account:
 | `sensor.<camera>_battery_voltage` | Battery voltage (diagnostic, disabled by default) |
 | `sensor.<camera>_wi_fi_signal` | Wi-Fi signal strength in dBm (diagnostic, disabled by default) |
 | `binary_sensor.<camera>_cloud_connection` | Whether the camera is connected to the Birdfy cloud (diagnostic) |
+| `siren.<camera>_siren` | Sounds the camera's siren, with an optional `duration` in seconds. Only on cameras that have one, see [Siren and light](#siren-and-light) |
+| `light.<camera>_light` | The camera's light. Only on cameras that have one |
 
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
@@ -185,6 +187,26 @@ for any Birdfy camera.
 
 You'll find your product code in the integration's diagnostics (`productCode`).
 Cameras with `"onAddx": true` there use the VicoHome path automatically.
+
+## Siren and light
+
+Cameras with a built-in siren or light get a `siren` and a `light` entity. The
+integration checks the camera's own capability list, so nothing appears on models
+without them. Confirmed on the Feeder 2 Pro (`N11`); cameras on the VicoHome cloud
+(`L14`, `M16`, `O01`) are controlled in a different way and are not supported yet.
+
+- The camera does not report whether its siren is sounding. The entity goes back
+  to off when the siren's time is up (about 10 seconds without a `duration`).
+- The camera mutes its microphone while the siren sounds.
+
+```yaml
+actions:
+  - action: siren.turn_on
+    target:
+      entity_id: siren.feeder_siren
+    data:
+      duration: 5
+```
 
 ## Security and privacy
 

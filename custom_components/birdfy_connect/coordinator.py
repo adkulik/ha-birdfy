@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -29,6 +30,7 @@ from .const import (
     DEVICE_REFRESH_INTERVAL,
     DOMAIN,
     EVENT_FETCH_LIMIT,
+    LIGHT_CONFIRM_DELAY,
     STATUS_REFRESH_INTERVAL,
 )
 
@@ -111,6 +113,8 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         self.states: dict[str, BirdfyDeviceState] = {}
         self._devices_fetched_at = None
         self.available_languages: dict[str, str] = {}
+        self._light_confirm: dict[str, CALLBACK_TYPE] = {}
+        entry.async_on_unload(self._cancel_light_confirm)
 
     @property
     def language(self) -> str:
@@ -238,3 +242,33 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         state.status_route = result.route
         state.status_route_attempts = list(result.attempts)
         state.status_fields = list(result.fields)
+
+    @callback
+    def async_light_commanded(self, serial: str, on: bool) -> None:
+        """Show the commanded light state, then check what the camera reports."""
+        state = self.states[serial]
+        state.status = replace(state.status or BirdfyStatus(), light=on)
+        self.async_update_listeners()
+
+        async def _confirm(_now: datetime) -> None:
+            self._light_confirm.pop(serial, None)
+            commanded = state.status.light if state.status else None
+            state.status_attempted_at = None  # do not wait for the next regular read
+            try:
+                await self._async_update_status(state)
+            except BirdfyError as err:
+                _LOGGER.debug("Could not confirm the light state: %s", err)
+                return
+            if state.status and state.status.light is None:
+                state.status = replace(state.status, light=commanded)
+            self.async_update_listeners()
+
+        if cancel := self._light_confirm.pop(serial, None):
+            cancel()
+        self._light_confirm[serial] = async_call_later(self.hass, LIGHT_CONFIRM_DELAY, _confirm)
+
+    @callback
+    def _cancel_light_confirm(self) -> None:
+        for cancel in self._light_confirm.values():
+            cancel()
+        self._light_confirm.clear()

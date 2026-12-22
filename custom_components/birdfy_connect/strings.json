@@ -104,6 +104,16 @@
       "cloud_connection": {
         "name": "Cloud connection"
       }
+    },
+    "light": {
+      "light": {
+        "name": "Light"
+      }
+    },
+    "siren": {
+      "siren": {
+        "name": "Siren"
+      }
     }
   }
 }

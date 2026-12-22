@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
+
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .api import BirdfyError
 from .const import DOMAIN
 from .coordinator import BirdfyCoordinator, BirdfyDeviceState
 
@@ -36,3 +40,12 @@ class BirdfyEntity(CoordinatorEntity[BirdfyCoordinator]):
     @property
     def available(self) -> bool:
         return super().available and self._serial in self.coordinator.states
+
+    async def _async_command(self, command: Awaitable[None]) -> None:
+        """Send a command to the camera, with a readable error if it fails."""
+        try:
+            await command
+        except BirdfyError as err:
+            raise HomeAssistantError(
+                f"Could not send the command to {self.state_data.device.name}: {err}"
+            ) from err

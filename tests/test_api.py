@@ -71,7 +71,16 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
             "localKey": "must-not-leak",
         }}})
 
+    async def publish(request):
+        assert request.match_info["topic"] == "dc/S1/control"
+        assert "%2F" in request.raw_path and request.query["qos"] == "0"
+        assert request.headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKID/")
+        state.setdefault("published", []).append(await request.json())
+        codes = state.get("publish_codes") or [200]
+        return web.json_response({}, status=codes.pop(0))
+
     app = web.Application()
+    app.router.add_post("/topics/{topic:.+}", publish)
     app.router.add_get("/v1/sts/client", sts)
     app.router.add_get("/things/{thing}/shadow", shadow)
     app.router.add_post("/login", login)
@@ -381,3 +390,77 @@ async def test_vicohome_status_region_fallback():
         status = (await api.async_get_status(dev)).status
         assert status.charging is False  # integer isCharging mapped
         assert regions[3] == "us-east-1"  # remembered: straight to device region
+
+
+ABILITY = '{"CN":1082148007,"CN2":1233259784,"VI":894976}'  # a real N11
+
+
+def _camera(host="iot.example", **extra):
+    return api_mod.BirdfyDevice.from_api({
+        "serialNumber": "S1", "groupId": "G1", "iotEndpoint": host,
+        "iotRegion": "eu-central-1", "onIot": True, "ability": ABILITY, **extra})
+
+
+def test_siren_and_light_capabilities():
+    cam = _camera()
+    assert cam.has_siren and cam.has_light
+    assert _camera(ability=ABILITY.replace('"', '\\"')).has_siren
+    assert _camera(ability={"CN": 0, "CN2": 1 << 30}).has_siren
+    assert not _camera(ability={"CN": 0, "CN2": 1 << 30}).has_light
+    for bad in (None, "", "null", "junk", "[1]", '{"CN2":"x"}'):
+        cam = _camera(ability=bad)
+        assert not cam.has_siren and not cam.has_light
+    # VicoHome cameras take their commands elsewhere.
+    assert not _camera(addxSn="A1", onAddx=True).has_siren
+
+
+async def test_commands(fake, caplog):
+    caplog.set_level("DEBUG")
+    async with aiohttp.ClientSession() as s:
+        api = BirdfyApi(s, "a@b.hu", hash_password("ok"), "android-1")
+        await api.async_login()
+        cam = _camera(fake["host"])
+        await api.async_set_siren(cam, True)
+        await api.async_set_siren(cam, True, 5)
+        await api.async_set_siren(cam, False)
+        await api.async_set_light(cam, True)
+        key = {"token": "must-not-leak"}
+        assert [m["payload"] for m in fake["published"]] == [
+            {**key, "buzzer_ring": {"on": True}},
+            {**key, "buzzer_ring": {"on": True, "duration": 5000}},
+            {**key, "buzzer_ring": {"on": False}},
+            {**key, "light": True},
+        ]
+        assert {"clientId", "messageId", "replyTo", "version", "payload"} == set(fake["published"][0])
+
+        # Revoked AWS keys are renewed once; a lasting refusal is an error.
+        before = fake["sts"]
+        fake["publish_codes"] = [403, 200]
+        await api.async_set_light(cam, False)
+        assert fake["sts"] == before + 1
+        fake["publish_codes"] = [403, 403]
+        with pytest.raises(api_mod.BirdfyError, match="403"):
+            await api.async_set_light(cam, False)
+        with pytest.raises(api_mod.BirdfyError):
+            await api.async_set_siren(_camera(fake["host"], addxSn="A1", onAddx=True), True)
+        assert "must-not-leak" not in caplog.text
+
+
+def test_sigv4_post_with_encoded_topic_matches_botocore():
+    botocore = pytest.importorskip("botocore")
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+
+    now = datetime(2026, 12, 22, 17, 0, 0, tzinfo=UTC)
+    url = "https://abc-ats.iot.eu-central-1.amazonaws.com/topics/dc%2F9371%2Fcontrol?qos=0"
+    req = AWSRequest("POST", url, data=b'{"a":1}')
+    with patch("botocore.auth.get_current_datetime", return_value=now.replace(tzinfo=None), create=True), \
+         patch("botocore.auth.datetime", create=True) as dt:
+        dt.datetime.utcnow.return_value = now.replace(tzinfo=None)
+        dt.datetime.now.return_value = now
+        SigV4Auth(Credentials("AKID", "SECRET", "STOK"), "iotdata", "eu-central-1").add_auth(req)
+    ours = api_mod._sigv4_headers("POST", url, "eu-central-1", "AKID", "SECRET", "STOK", now, b'{"a":1}')
+    assert ours["Authorization"].split("Signature=")[1] == req.headers["Authorization"].split("Signature=")[1]

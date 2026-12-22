@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import aiohttp
+from yarl import URL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -98,6 +99,11 @@ VICOHOME_TICKET_FIELDS = (
 )
 
 
+# Capability bits the Birdfy app reads from the device's "ability" masks.
+ABILITY_CN_LIGHT = 1 << 10
+ABILITY_CN2_SIREN = 1 << 30
+
+
 def _swap_domain(url: str) -> str:
     """Return the netvue.co twin of an nvts.co URL (others unchanged)."""
     parts = urlsplit(url)
@@ -122,8 +128,9 @@ def _sigv4_headers(
     secret_key: str,
     session_token: str,
     now: datetime | None = None,
+    body: bytes = b"",
 ) -> dict[str, str]:
-    """AWS Signature V4 headers for a body-less request to AWS IoT data."""
+    """AWS Signature V4 headers for a request to AWS IoT data."""
     parts = urlsplit(url)
     host = parts.netloc
     now = now or datetime.now(UTC)
@@ -136,11 +143,12 @@ def _sigv4_headers(
     canonical = "\n".join(
         [
             method,
-            parts.path or "/",
+            # Every AWS service except S3 signs the path encoded once more.
+            quote(parts.path or "/", safe="/-_.~"),
             parts.query,
             canonical_headers,
             signed_headers,
-            hashlib.sha256(b"").hexdigest(),
+            hashlib.sha256(body).hexdigest(),
         ]
     )
     scope = f"{day}/{region}/{IOT_SERVICE}/aws4_request"
@@ -320,6 +328,30 @@ class BirdfyDevice:
             or not self.iot_endpoint
         )
 
+    def _ability(self, group: str) -> int:
+        """One of the camera's capability bit masks (CN, CN2 or VI), 0 if unknown."""
+        ability = self.raw.get("ability")
+        if isinstance(ability, str):
+            try:
+                ability = json.loads(ability.replace('\\"', '"'))
+            except ValueError:
+                return 0
+        value = ability.get(group) if isinstance(ability, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    @property
+    def can_control(self) -> bool:
+        """True when the camera takes commands through AWS IoT."""
+        return not self.is_vicohome and self.has_status
+
+    @property
+    def has_siren(self) -> bool:
+        return self.can_control and bool(self._ability("CN2") & ABILITY_CN2_SIREN)
+
+    @property
+    def has_light(self) -> bool:
+        return self.can_control and bool(self._ability("CN") & ABILITY_CN_LIGHT)
+
     @property
     def has_status(self) -> bool:
         """True when the camera reports its status (battery, Wi-Fi)."""
@@ -388,6 +420,7 @@ class BirdfyStatus:
     battery_temperature: float | None = None  # degrees Celsius
     wifi_signal: int | None = None  # dBm
     connected: bool | None = None
+    light: bool | None = None
 
     @classmethod
     def from_shadow(cls, shadow: dict[str, Any]) -> BirdfyStatus:
@@ -420,6 +453,7 @@ class BirdfyStatus:
             battery_temperature=_num(battery.get("temperature")),
             wifi_signal=int(rssi) if rssi is not None else None,
             connected=connected if isinstance(connected, bool) else None,
+            light=reported.get("light") if isinstance(reported.get("light"), bool) else None,
         )
 
 
@@ -479,6 +513,8 @@ def _shadow_status_fields(shadow: dict[str, Any]) -> list[str]:
     net = reported.get("netStatus") if isinstance(reported.get("netStatus"), dict) else {}
     if "wifiSignalStrength" in net:
         fields.append("netStatus.wifiSignalStrength")
+    if "light" in reported:
+        fields.append("light")
     return fields
 
 
@@ -621,6 +657,7 @@ class BirdfyApi:
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
         self._fallback = False
         self._sts: dict[str, tuple[dict[str, str], float]] = {}
+        self._local_keys: dict[str, str] = {}
         self._vico: dict[str, tuple[dict[str, str], float]] = {}
         self._vico_region_by_serial: dict[str, str] = {}
 
@@ -1019,6 +1056,7 @@ class BirdfyApi:
                 device.iot_region,
             )
             if status == 200 and isinstance(data, dict):
+                self._remember_local_key(device, data)
                 attempts.append(
                     StatusRouteAttempt(
                         route="aws_iot",
@@ -1057,6 +1095,93 @@ class BirdfyApi:
         err.status_route = "aws_iot"
         err.status_attempts = attempts
         raise err
+
+    # --- Camera commands (siren, light) through AWS IoT ---
+
+    def _remember_local_key(self, device: BirdfyDevice, shadow: dict[str, Any]) -> None:
+        """Keep the key that authorizes commands, in memory only (never logged)."""
+        state = shadow.get("state")
+        reported = state.get("reported") if isinstance(state, dict) else None
+        key = reported.get("localKey") if isinstance(reported, dict) else None
+        if isinstance(key, str) and key:
+            self._local_keys[device.serial] = key
+
+    async def async_set_siren(
+        self, device: BirdfyDevice, on: bool, duration: int | None = None
+    ) -> None:
+        """Start or stop the siren; duration is in seconds (default: the camera's own)."""
+        ring: dict[str, Any] = {"on": on}
+        if on and duration is not None:
+            ring["duration"] = duration * 1000  # the camera expects milliseconds
+        await self._async_send_control(device, {"buzzer_ring": ring})
+
+    async def async_set_light(self, device: BirdfyDevice, on: bool) -> None:
+        """Turn the camera's light on or off."""
+        await self._async_send_control(device, {"light": on})
+
+    async def _async_send_control(self, device: BirdfyDevice, command: dict[str, Any]) -> None:
+        """Publish a command to the camera, the way the Birdfy apps do.
+
+        A successful call means AWS accepted the command; the camera itself
+        does not answer.
+        """
+        if not device.can_control:
+            raise BirdfyError("This camera does not take commands", category="unsupported")
+        if device.serial not in self._local_keys:
+            await self._async_iot_status(device, [])
+        token = self._local_keys.get(device.serial)
+        if token is None:
+            raise BirdfyError("The camera did not report its control key", category="no_key")
+
+        body = json.dumps(
+            {
+                "clientId": str(uuid.uuid4()),
+                "messageId": str(uuid.uuid4()),
+                "replyTo": "",
+                "version": "1",
+                "payload": {"token": token, **command},
+            }
+        ).encode()
+        topic = quote(f"dc/{device.serial}/control", safe="")
+        url = f"{IOT_SCHEME}://{device.iot_endpoint}/topics/{topic}?qos=0"
+        status = None
+        for _ in range(2):
+            keys = await self._async_iot_credentials(str(device.group_id))
+            headers = _sigv4_headers(
+                "POST",
+                url,
+                device.iot_region,
+                keys["accessKeyId"],
+                keys["secretAccessKey"],
+                keys["sessionToken"],
+                body=body,
+            )
+            try:
+                async with self._session.post(
+                    URL(url, encoded=True),
+                    data=body,
+                    headers={**headers, "Content-Type": "application/json"},
+                    timeout=REQUEST_TIMEOUT,
+                ) as resp:
+                    status = resp.status
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise BirdfyError(
+                    f"Command failed: {type(err).__name__}",
+                    category="request_failed",
+                    code=type(err).__name__,
+                ) from err
+            if status == 200:
+                return
+            if status not in (401, 403):
+                break
+            # The keys may have been revoked early: try once with new ones.
+            self._sts.pop(str(device.group_id), None)
+        raise BirdfyError(
+            f"HTTP {status} from AWS IoT",
+            category="http_error",
+            code=status,
+            http_status=status,
+        )
 
     # --- VicoHome (Addx) cloud: status and live view of e.g. the Bamboo Mini ---
 

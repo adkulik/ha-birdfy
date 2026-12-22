@@ -774,3 +774,83 @@ async def test_status_attempt_and_success_timestamps(hass):
     finally:
         for x in patches:
             x.stop()
+
+
+async def test_siren_and_light(hass):
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.birdfy_connect.api import BirdfyError
+
+    cam = BirdfyDevice(serial="SN123", name="Etető", raw={
+        "productCode": "N11", "onIot": True, "iotEndpoint": "x", "groupId": "G1",
+        "ability": '{"CN":1082148007,"CN2":1233259784,"VI":894976}'})
+    plain = BirdfyDevice(serial="SN9", name="Plain", raw={
+        "productCode": "Q95", "onIot": True, "iotEndpoint": "x", "groupId": "G1",
+        "ability": '{"CN":7,"CN2":8,"VI":0}'})
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    status = AsyncMock(return_value=api_mod_status(battery=90, light=False))
+    siren, light = AsyncMock(), AsyncMock()
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[cam, plain])),
+        patch(f"{p}.async_get_status", status),
+        patch(f"{p}.async_set_siren", siren),
+        patch(f"{p}.async_set_light", light),
+    ]
+    for x in patches:
+        x.start()
+    try:
+        entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+            CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "u"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.async_entity_ids("siren") == ["siren.eteto_siren"]
+        assert hass.states.async_entity_ids("light") == ["light.eteto_light"]
+
+        async def call(domain, service, **data):
+            await hass.services.async_call(
+                domain, service, {"entity_id": f"{domain}.eteto_{domain}", **data}, blocking=True)
+
+        def value(domain):
+            return hass.states.get(f"{domain}.eteto_{domain}").state
+
+        async def later(seconds):
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+        assert value("siren") == "off" and value("light") == "off"
+        await call("siren", "turn_on", duration=5)
+        siren.assert_awaited_with(cam, True, 5)
+        assert value("siren") == "on"
+        await later(6)
+        assert value("siren") == "off"
+        await call("siren", "turn_on")
+        siren.assert_awaited_with(cam, True, None)
+        await call("siren", "turn_off")
+        siren.assert_awaited_with(cam, False)
+        assert value("siren") == "off"
+
+        # The commanded state shows at once, then what the camera reports.
+        await call("light", "turn_on")
+        light.assert_awaited_with(cam, True)
+        assert value("light") == "on"
+        reads = status.await_count
+        await later(11)
+        assert status.await_count == reads + 1 and value("light") == "off"
+
+        # A camera that does not report its light keeps the commanded state.
+        status.return_value = api_mod_status(battery=90)
+        await call("light", "turn_on")
+        await later(11)
+        assert value("light") == "on"
+
+        siren.side_effect = BirdfyError("HTTP 403 from AWS IoT")
+        with pytest.raises(HomeAssistantError, match="403"):
+            await call("siren", "turn_on")
+        assert value("siren") == "off"
+        await call("light", "turn_off")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    finally:
+        for x in patches:
+            x.stop()
