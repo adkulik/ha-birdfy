@@ -173,5 +173,5 @@ class BirdfyHistorySensor(BirdfySensor):
     """Long-term visit total; its large derived attributes stay out of the recorder."""
 
     _unrecorded_attributes = frozenset(
-        {"species", "first_seen", "last_seen", "visits_by_day", "visits_by_hour"}
+        {"species", "first_seen", "last_seen", "visits_by_day", "visits_by_month", "visits_by_hour"}
     )

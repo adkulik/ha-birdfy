@@ -145,6 +145,9 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
             _LOGGER.warning("No Birdfy camera found on this account")
 
     async def _async_update_data(self) -> dict[str, BirdfyDeviceState]:
+        if not self.last_update_success:
+            # The last poll failed: find visits that fell outside the recent window.
+            self.history.request_catch_up()
         try:
             await self._async_refresh_devices()
             for state in self.states.values():

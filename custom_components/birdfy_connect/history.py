@@ -49,7 +49,8 @@ class VisitHistory:
         self._dirty = False
         self._checked: set[str] = set()
         self._retry_after: dict[str, datetime] = {}
-        self._summaries: dict[tuple[str, str], dict[str, Any]] = {}
+        self._summaries: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._catch_up_requested: set[str] = set()
 
     async def async_load(self) -> None:
         """Load native records and the legacy companion snapshot read-only."""
@@ -122,6 +123,11 @@ class VisitHistory:
             self._dirty = True
             self._summaries.clear()
 
+    def request_catch_up(self) -> None:
+        """Catch up every camera on its next update, e.g. after a lost connection."""
+        self._catch_up_requested.update(self._data["cameras"])
+        self._retry_after.clear()
+
     async def async_update(self, api: BirdfyApi, serial: str, events: list[BirdfyEvent]) -> None:
         """Record live events and process a bounded number of history pages.
 
@@ -142,7 +148,11 @@ class VisitHistory:
         for event in events:
             if event.timestamp >= start or event.alarm_id in camera["events"]:
                 self._record(camera, event)
-        if not camera.get("pending") and now - dt_util.parse_datetime(camera["last_sync"]) >= _CATCH_UP_INTERVAL:
+        requested = serial in self._catch_up_requested
+        self._catch_up_requested.discard(serial)
+        if not camera.get("pending") and (
+            requested or now - dt_util.parse_datetime(camera["last_sync"]) >= _CATCH_UP_INTERVAL
+        ):
             self._start_catch_up(camera, now)
         if serial in self._retry_after and now < self._retry_after[serial]:
             return
@@ -204,8 +214,10 @@ class VisitHistory:
 
     def summary(self, serial: str, language: str) -> dict[str, Any]:
         """Derive counts and first/last seen from the original event labels."""
-        key = (serial, language)
+        # The daily window moves at the start of each month.
+        key = (serial, language, dt_util.now().strftime("%Y-%m"))
         if key not in self._summaries:
+            self._summaries = {k: v for k, v in self._summaries.items() if k[2] == key[2]}
             self._summaries[key] = self._summary(serial, language)
         summary = dict(self._summaries[key])
         camera = self._data["cameras"].get(serial, {})
@@ -215,14 +227,20 @@ class VisitHistory:
     def _summary(self, serial: str, language: str) -> dict[str, Any]:
         camera = self._data["cameras"].get(serial, {})
         events = camera.get("events", {})
-        counts, days, hours = Counter(), Counter(), Counter()
+        counts, days, months, hours = Counter(), Counter(), Counter(), Counter()
+        # Daily totals cover this month and last month; monthly totals cover everything.
+        this_month = dt_util.now().date().replace(day=1)
+        daily_from = (this_month - timedelta(days=1)).replace(day=1).isoformat()
         first, last = {}, {}
         earliest = None
         for visit in events.values():
             stamp = dt_util.utc_from_timestamp(visit["timestamp"])
             local = dt_util.as_local(stamp)
             earliest = stamp if earliest is None else min(earliest, stamp)
-            days[local.date().isoformat()] += 1
+            day = local.date().isoformat()
+            months[day[:7]] += 1
+            if day >= daily_from:
+                days[day] += 1
             hours[str(local.hour)] += 1
             for name in _names(visit["species"], language):
                 counts[name] += 1
@@ -236,5 +254,6 @@ class VisitHistory:
             "first_seen": {name: stamp.isoformat() for name, stamp in first.items()},
             "last_seen": {name: stamp.isoformat() for name, stamp in last.items()},
             "visits_by_day": dict(sorted(days.items())),
+            "visits_by_month": dict(sorted(months.items())),
             "visits_by_hour": dict(hours),
         }

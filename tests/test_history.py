@@ -159,3 +159,41 @@ def test_large_history_attributes_are_not_recorded():
     recorded_out = BirdfyHistorySensor._Entity__combined_unrecorded_attributes
     assert {"visits_by_day", "first_seen", "species"} <= recorded_out
     assert "species" not in BirdfySensor._Entity__combined_unrecorded_attributes
+
+
+async def test_daily_totals_cover_two_months_and_monthly_totals_everything(hass):
+    now = dt_util.now()
+    this_month = now - timedelta(seconds=5)  # always in the past, normally this month
+    last_month = (now.replace(day=1) - timedelta(days=1)).replace(day=1, hour=12)
+    older = (last_month - timedelta(days=1)).replace(day=1)
+    stamps = [this_month, last_month, older, older + timedelta(days=1)]
+    api = AsyncMock()
+    api.async_get_event_page.side_effect = [
+        ([event(f"v{i}", stamp.timestamp(), ["Wren"]) for i, stamp in enumerate(stamps)], None),
+        ([], None),
+    ]
+    history = VisitHistory(hass, "entry", -1)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    summary = history.summary("camera", "en")
+    assert summary["visits_by_day"] == {
+        last_month.date().isoformat(): 1, this_month.date().isoformat(): 1,
+    }
+    assert summary["visits_by_month"] == {
+        older.strftime("%Y-%m"): 2, last_month.strftime("%Y-%m"): 1, this_month.strftime("%Y-%m"): 1,
+    }
+    assert history.total("camera") == 4
+
+
+async def test_lost_connection_requests_catch_up(hass):
+    api = AsyncMock()
+    api.async_get_event_page.return_value = ([], None)
+    history = VisitHistory(hass, "entry", 0)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    api.async_get_event_page.assert_not_called()
+    history.request_catch_up()
+    await history.async_update(api, "camera", [])
+    assert api.async_get_event_page.call_count == 1
+    await history.async_update(api, "camera", [])
+    assert api.async_get_event_page.call_count == 1  # only once per request

@@ -22,7 +22,7 @@ For each camera on the account:
 | `sensor.<camera>_last_visitor` | Species of the last visit (same attributes as the event) |
 | `sensor.<camera>_last_visit` | Time of the last visit |
 | `sensor.<camera>_visits_today` | Bird visits today, with a per-species breakdown in the `species` attribute (resets at midnight) |
-| `sensor.<camera>_total_visits` | Persistent visit count, species counts and first/last seen times, with daily and hourly totals |
+| `sensor.<camera>_total_visits` | Persistent visit count, species counts and first/last seen times, with daily, monthly and hourly totals |
 | `sensor.<camera>_motion_events_today` | All motion events today, birds or not (disabled by default) |
 | `image.<camera>_last_visit_photo` | Photo of the last bird visit |
 | `camera.<camera>_live_view` | Live view (main lens). Its still image is the last visit photo |
@@ -60,15 +60,21 @@ Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
 
 Each camera has a persistent total visits sensor. Recording starts when the
 feature is first used. In the integration options, choose how many earlier days
-to import (or all available visits). The service periodically reconciles missed
-visits, and import progress survives restarts. The `recording_since` and
+to import (or all available visits). How far back depends on what Birdfy
+still serves (about a month on a Feeder Metal 2 4K). Visits missed while Home Assistant was offline or
+Birdfy was unreachable are caught up after a restart, after a failed poll and
+every six hours, and import progress survives restarts. The `recording_since` and
 `earliest_saved_visit` attributes describe the actual history coverage.
 
 A visit counts once, including unidentified bird detections. Each identified
 species counts once per visit. Original labels are stored; the statistics
 merge male/female labels, omit unidentified labels, and use the configured
 species language. The sensor exposes `species`, `first_seen`, `last_seen`,
-`visits_by_day`, `visits_by_hour`, and `history_import_pending`.
+`visits_by_day` (this month and last month), `visits_by_month` (all months),
+`visits_by_hour` and `history_import_pending`. Every visit is kept in storage
+(about 100 bytes each), so the totals can always be recalculated. The
+statistics store only times and species labels; no photos or videos are
+downloaded.
 
 Existing Birdfy Local Archive users have their visit records copied for cameras
 on this account. The companion's own storage and archived media remain
