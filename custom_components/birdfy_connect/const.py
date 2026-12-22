@@ -26,8 +26,9 @@ DEVICE_REFRESH_INTERVAL: Final = timedelta(hours=6)
 # The camera status (battery, Wi-Fi) changes slowly; read it this often.
 STATUS_REFRESH_INTERVAL: Final = timedelta(minutes=15)
 
-# After a light command, read the status again to see what the camera reports.
-LIGHT_CONFIRM_DELAY: Final = 10  # seconds
+# The camera turns its light off when it falls asleep: about this long after the
+# command when nobody watches the live view (measured on an N11: 7-10 seconds).
+LIGHT_SLEEP_DELAY: Final = 10  # seconds
 
 # How long the siren sounds when no duration is given (measured on an N11).
 SIREN_DEFAULT_DURATION: Final = 10  # seconds

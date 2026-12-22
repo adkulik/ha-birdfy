@@ -34,7 +34,7 @@ For each camera on the account:
 | `sensor.<camera>_wi_fi_signal` | Wi-Fi signal strength in dBm (diagnostic, disabled by default) |
 | `binary_sensor.<camera>_cloud_connection` | Whether the camera is connected to the Birdfy cloud (diagnostic) |
 | `siren.<camera>_siren` | Sounds the camera's siren, with an optional `duration` in seconds. Only on cameras that have one, see [Siren and light](#siren-and-light) |
-| `light.<camera>_light` | The camera's light. Only on cameras that have one |
+| `light.<camera>_light` | The camera's light. It goes out by itself when the camera falls asleep. Only on cameras that have one |
 
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
@@ -198,6 +198,9 @@ without them. Confirmed on the Feeder 2 Pro (`N11`); cameras on the VicoHome clo
 - The camera does not report whether its siren is sounding. The entity goes back
   to off when the siren's time is up (about 10 seconds without a `duration`).
 - The camera mutes its microphone while the siren sounds.
+- Both also work while the camera is asleep, so you can use them in automations.
+- The light goes out by itself when the camera falls asleep, about 10 seconds
+  after the command. It stays on while someone watches the live view.
 
 ```yaml
 actions:

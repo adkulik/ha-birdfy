@@ -251,7 +251,9 @@ async def test_live_view(hass):
         sent_offer = open_.call_args.args[4]
         assert "a=candidate:1 1 udp 1 10.0.0.2 5000 typ host" in sent_offer
         assert start.call_args.args[1] == 0
+        assert cam.state_data.live_sessions == {"s1"}
         cam.close_webrtc_session("s1")
+        assert not cam.state_data.live_sessions
         await hass.async_block_till_done()
         assert close.await_count == 1
 
@@ -838,11 +840,24 @@ async def test_siren_and_light(hass):
         await later(11)
         assert status.await_count == reads + 1 and value("light") == "off"
 
-        # A camera that does not report its light keeps the commanded state.
+        # A camera that does not report its light: on until it falls asleep,
+        # which a live view prevents.
         status.return_value = api_mod_status(battery=90)
+        await entry.runtime_data.async_refresh_status("SN123")
+        await hass.async_block_till_done()
+        assert value("light") == "off"
+        await call("light", "turn_on")
+        assert value("light") == "on"
+        await later(11)
+        assert value("light") == "off"
+        live = entry.runtime_data.states["SN123"].live_sessions
+        live.add("x")
         await call("light", "turn_on")
         await later(11)
         assert value("light") == "on"
+        live.clear()
+        await later(22)
+        assert value("light") == "off"
 
         siren.side_effect = BirdfyError("HTTP 403 from AWS IoT")
         with pytest.raises(HomeAssistantError, match="403"):
