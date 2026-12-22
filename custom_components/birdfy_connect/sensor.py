@@ -128,7 +128,7 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     async_add_entities(
-        BirdfySensor(coordinator, serial, description)
+        (BirdfyHistorySensor if description.history else BirdfySensor)(coordinator, serial, description)
         for serial, state in coordinator.states.items()
         for description in SENSORS
         if not description.status or state.device.has_status
@@ -143,8 +143,6 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
     def __init__(self, coordinator, serial: str, description: BirdfySensorDescription) -> None:
         super().__init__(coordinator, serial, description.key)
         self.entity_description = description
-        if description.history:
-            self._unrecorded_attributes = frozenset({"species", "first_seen", "last_seen", "visits_by_day", "visits_by_hour"})
 
     @property
     def available(self) -> bool:
@@ -169,3 +167,11 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
         if not self.entity_description.daily:
             return None
         return dt_util.start_of_local_day()
+
+
+class BirdfyHistorySensor(BirdfySensor):
+    """Long-term visit total; its large derived attributes stay out of the recorder."""
+
+    _unrecorded_attributes = frozenset(
+        {"species", "first_seen", "last_seen", "visits_by_day", "visits_by_hour"}
+    )

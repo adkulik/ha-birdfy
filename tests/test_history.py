@@ -92,3 +92,70 @@ async def test_companion_migration_keeps_data_and_is_idempotent(hass):
         assert history.total("other") == 0
         assert history._data["cameras"]["camera"]["events"]["a"]["species"] == ["House Sparrow (female)"]
     assert await legacy_store.async_load() == legacy
+
+
+async def test_history_pages_without_cursor_step_back_the_window(hass):
+    now = dt_util.utcnow().timestamp()
+    newer = [event(f"n{i}", now - 60 - i, ["Wren"]) for i in range(3)]
+    older = [event(f"o{i}", now - 3600 - i, ["Wren"]) for i in range(2)]
+    api = AsyncMock()
+    api.async_get_event_page.side_effect = [(newer, None), (older, None), ([], None)]
+    history = VisitHistory(hass, "entry", -1)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    second = api.async_get_event_page.call_args_list[1].kwargs
+    assert second["end_ms"] == int(newer[-1].timestamp * 1000) - 1
+    assert second["cursor"] is None
+    assert history.summary("camera", "en")["history_import_pending"]
+    await history.async_update(api, "camera", [])
+    assert history.total("camera") == 5
+    assert not history.summary("camera", "en")["history_import_pending"]
+
+
+async def test_history_stops_when_paging_repeats(hass):
+    now = dt_util.utcnow().timestamp()
+    page = [event("a", now - 60, ["Wren"])]
+    api = AsyncMock()
+    api.async_get_event_page.return_value = (page, {"page": 1})
+    history = VisitHistory(hass, "entry", -1)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    assert api.async_get_event_page.call_count == 2
+    assert not history.summary("camera", "en")["history_import_pending"]
+
+
+async def test_history_failure_never_stops_the_poll(hass):
+    api = AsyncMock()
+    api.async_get_event_page.side_effect = RuntimeError("unexpected")
+    history = VisitHistory(hass, "entry", 30)
+    await history.async_load()
+    now = dt_util.utcnow().timestamp()
+    await history.async_update(api, "camera", [event("live", now + 5, ["Wren"])])
+    assert history.total("camera") == 1
+    assert history.summary("camera", "en")["history_import_pending"]
+
+
+async def test_companion_migration_skips_malformed_records(hass):
+    stamp = dt_util.utcnow().isoformat()
+    await Store(hass, 1, "birdfy_archive.history").async_save({"events": {
+        "camera:ok": {"timestamp": stamp, "species": ["Wren"], "media": None},
+        "camera:no-time": {"species": ["Wren"]},
+        "camera:bad-time": {"timestamp": 12345, "species": ["Wren"]},
+        "camera:bad-labels": {"timestamp": stamp, "species": "Wren"},
+        "camera:not-a-record": "text",
+    }})
+    api = AsyncMock()
+    api.async_get_event_page.return_value = ([], None)
+    history = VisitHistory(hass, "entry", 0)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    assert history.total("camera") == 1
+    assert history.summary("camera", "en")["species"] == {"Wren": 1}
+
+
+def test_large_history_attributes_are_not_recorded():
+    from custom_components.birdfy_connect.sensor import BirdfyHistorySensor, BirdfySensor
+
+    recorded_out = BirdfyHistorySensor._Entity__combined_unrecorded_attributes
+    assert {"visits_by_day", "first_seen", "species"} <= recorded_out
+    assert "species" not in BirdfySensor._Entity__combined_unrecorded_attributes

@@ -17,6 +17,7 @@ from .species import translate
 
 _LOGGER = logging.getLogger(__name__)
 _PAGES_PER_POLL = 2
+_PAGE_SIZE = 100
 _CATCH_UP_INTERVAL = timedelta(hours=6)
 
 
@@ -48,6 +49,7 @@ class VisitHistory:
         self._dirty = False
         self._checked: set[str] = set()
         self._retry_after: dict[str, datetime] = {}
+        self._summaries: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def async_load(self) -> None:
         """Load native records and the legacy companion snapshot read-only."""
@@ -69,18 +71,24 @@ class VisitHistory:
             # Import only cameras belonging to this config entry. Keep the companion
             # history and media untouched so the other two releases can migrate them.
             for key, record in self._legacy.items():
-                prefix, _, alarm_id = key.partition(":")
-                if prefix != serial or not alarm_id or record.get("motion"):
+                prefix, _, alarm_id = str(key).partition(":")
+                if prefix != serial or not alarm_id or not isinstance(record, dict) or record.get("motion"):
                     continue
-                timestamp = dt_util.parse_datetime(record.get("timestamp", ""))
+                stamp = record.get("timestamp")
+                timestamp = dt_util.parse_datetime(stamp) if isinstance(stamp, str) else None
                 if timestamp is None:
                     continue
-                labels = record.get("media", {}).get("species", record.get("species", []))
+                media = record.get("media")
+                labels = media.get("species") if isinstance(media, dict) else None
+                if not isinstance(labels, list):
+                    labels = record.get("species", [])
                 if not isinstance(labels, list):
                     continue
+                labels = [label for label in labels if isinstance(label, str)]
                 if alarm_id not in camera["events"]:
                     camera["events"][alarm_id] = {"timestamp": timestamp.timestamp(), "species": labels}
                     self._dirty = True
+                    self._summaries.clear()
             # A restarted installation catches up from its last successful window.
             if existing and not camera.get("pending"):
                 self._start_catch_up(camera, now)
@@ -112,9 +120,22 @@ class VisitHistory:
         if previous != record:
             camera["events"][event.alarm_id] = record
             self._dirty = True
+            self._summaries.clear()
 
     async def async_update(self, api: BirdfyApi, serial: str, events: list[BirdfyEvent]) -> None:
-        """Record live events and process a bounded number of history pages."""
+        """Record live events and process a bounded number of history pages.
+
+        Only a sign-in failure propagates: history must never stop the normal poll.
+        """
+        try:
+            await self._async_update(api, serial, events)
+        except BirdfyAuthError:
+            raise
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Could not update the visit history of %s", serial)
+            self._retry_after[serial] = dt_util.utcnow() + timedelta(minutes=5)
+
+    async def _async_update(self, api: BirdfyApi, serial: str, events: list[BirdfyEvent]) -> None:
         now = dt_util.utcnow()
         camera = self._camera(serial, now)
         start = dt_util.parse_datetime(camera["recording_since"]).timestamp()
@@ -130,7 +151,10 @@ class VisitHistory:
             if not pending:
                 break
             try:
-                page, cursor = await api.async_get_event_page(serial, **pending)
+                page, cursor = await api.async_get_event_page(
+                    serial, limit=_PAGE_SIZE, cursor=pending.get("cursor"),
+                    start_ms=pending.get("start_ms"), end_ms=pending.get("page_end_ms", pending["end_ms"]),
+                )
             except BirdfyAuthError:
                 raise
             except BirdfyError as err:
@@ -141,28 +165,54 @@ class VisitHistory:
                 timestamp = int(event.timestamp * 1000)
                 if (pending["start_ms"] is None or timestamp >= pending["start_ms"]) and timestamp <= pending["end_ms"]:
                     self._record(camera, event)
-            if not cursor or (pending["start_ms"] is not None and page and
-                              min(event.timestamp * 1000 for event in page) < pending["start_ms"]):
+            oldest = min((int(event.timestamp * 1000) for event in page), default=None)
+            previous_oldest = pending.get("oldest_ms")
+            progressed = oldest is not None and (previous_oldest is None or oldest < previous_oldest)
+            if oldest is not None:
+                pending["oldest_ms"] = oldest if previous_oldest is None else min(oldest, previous_oldest)
+            if not page or (pending["start_ms"] is not None and oldest is not None and oldest <= pending["start_ms"]):
+                done = True
+            elif cursor and cursor != pending.get("cursor"):
+                pending["cursor"], done = cursor, False
+            elif not cursor and progressed:
+                # Some cameras return no cursor: step the end of the window back instead.
+                pending.pop("cursor", None)
+                pending["page_end_ms"], done = oldest - 1, False
+            else:
+                # A repeated cursor or a page that is no older than the last one.
+                _LOGGER.debug("Birdfy history paging stopped making progress for %s", serial)
+                done = True
+            if done:
                 camera["last_sync"] = dt_util.utc_from_timestamp(pending["end_ms"] / 1000).isoformat()
                 camera.pop("pending")
-            elif cursor == pending["cursor"]:
-                _LOGGER.debug("Birdfy returned a repeated history cursor; retrying later")
-                self._retry_after[serial] = now + timedelta(minutes=5)
-                break
-            else:
-                pending["cursor"] = cursor
             self._dirty = True
+            if done:
+                break
 
     async def async_save(self) -> None:
-        if self._dirty:
+        if not self._dirty:
+            return
+        try:
             await self._store.async_save(self._data)
-            self._dirty = False
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Could not save the visit history")
+            return
+        self._dirty = False
 
     def total(self, serial: str) -> int:
         return len(self._data["cameras"].get(serial, {}).get("events", {}))
 
     def summary(self, serial: str, language: str) -> dict[str, Any]:
         """Derive counts and first/last seen from the original event labels."""
+        key = (serial, language)
+        if key not in self._summaries:
+            self._summaries[key] = self._summary(serial, language)
+        summary = dict(self._summaries[key])
+        camera = self._data["cameras"].get(serial, {})
+        summary["history_import_pending"] = bool(camera.get("pending"))
+        return summary
+
+    def _summary(self, serial: str, language: str) -> dict[str, Any]:
         camera = self._data["cameras"].get(serial, {})
         events = camera.get("events", {})
         counts, days, hours = Counter(), Counter(), Counter()
