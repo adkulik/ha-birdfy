@@ -1,0 +1,94 @@
+"""Visit history, migration and catch-up tests."""
+
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from custom_components.birdfy_connect.api import BirdfyError, BirdfyEvent
+from custom_components.birdfy_connect.history import VisitHistory
+
+
+def event(alarm_id, timestamp, species=(), bird=True):
+    return BirdfyEvent(
+        alarm_id=alarm_id, timestamp=timestamp, species=list(species),
+        ai_status="auto_success" if bird else "auto_nobirds",
+        bird_count=len(species), confidence=None, candidates=[],
+    )
+
+
+async def test_history_counts_and_resume(hass):
+    now = dt_util.utcnow().timestamp()
+    first = event("a", now - 30, ["House Sparrow (male)", "House Sparrow (female)", "Wren"])
+    second = event("b", now - 20, ["unknown"])
+    motion = event("motion", now - 10, bird=False)
+    api = AsyncMock()
+    api.async_get_event_page.side_effect = [([first, second], {"page": 2}), ([first, motion], None)]
+    history = VisitHistory(hass, "entry", 7)
+    await history.async_load()
+    await history.async_update(api, "camera1", [first, second, motion])
+    await history.async_save()
+    assert history.total("camera1") == 2
+    assert history.summary("camera1", "en")["species"] == {"House Sparrow": 1, "Wren": 1}
+    assert not history.summary("camera1", "en")["history_import_pending"]
+    assert api.async_get_event_page.call_args_list[1].kwargs["cursor"] == {"page": 2}
+    assert history._data["cameras"]["camera1"]["events"]["a"]["species"] == first.species
+
+    restarted = VisitHistory(hass, "entry", 7)
+    await restarted.async_load()
+    api.async_get_event_page.side_effect = None
+    api.async_get_event_page.return_value = ([first, event("c", dt_util.utcnow().timestamp(), ["Wren"])], None)
+    await restarted.async_update(api, "camera1", [first])
+    assert restarted.total("camera1") == 3
+    assert restarted.summary("camera1", "en")["species"] == {"Wren": 2, "House Sparrow": 1}
+    api.async_get_event_page.return_value = ([], None)
+    await restarted.async_update(api, "camera2", [])
+    assert restarted.total("camera2") == 0
+
+
+async def test_history_starts_now_and_retries_failed_page(hass):
+    now = dt_util.utcnow()
+    old = event("old", (now - timedelta(days=1)).timestamp(), ["Wren"])
+    api = AsyncMock()
+    history = VisitHistory(hass, "entry", 0)
+    await history.async_load()
+    await history.async_update(api, "camera", [old])
+    assert history.total("camera") == 0
+    api.async_get_event_page.assert_not_called()
+    await history.async_save()
+    history = VisitHistory(hass, "entry", 30)
+    await history.async_load()
+    api.async_get_event_page.side_effect = BirdfyError("temporary error")
+    await history.async_update(api, "camera", [])
+    assert history.summary("camera", "en")["history_import_pending"]
+    await history.async_save()
+    history = VisitHistory(hass, "entry", 30)
+    await history.async_load()
+    api.async_get_event_page.side_effect = None
+    api.async_get_event_page.return_value = ([old], None)
+    await history.async_update(api, "camera", [])
+    assert history.total("camera") == 1
+
+
+async def test_companion_migration_keeps_data_and_is_idempotent(hass):
+    stamp = dt_util.utcnow().isoformat()
+    legacy = {"events": {
+        "camera:a": {"timestamp": stamp, "species": ["House Sparrow"],
+                     "media": {"species": ["House Sparrow (female)"]}, "photos": {"a": "file.jpg"}},
+        "camera:motion": {"timestamp": stamp, "species": [], "motion": True},
+        "other:a": {"timestamp": stamp, "species": ["Wren"]},
+    }}
+    legacy_store = Store(hass, 1, "birdfy_archive.history")
+    await legacy_store.async_save(legacy)
+    api = AsyncMock()
+    api.async_get_event_page.return_value = ([], None)
+    for _ in range(2):
+        history = VisitHistory(hass, "entry", 0)
+        await history.async_load()
+        await history.async_update(api, "camera", [])
+        await history.async_save()
+        assert history.total("camera") == 1
+        assert history.total("other") == 0
+        assert history._data["cameras"]["camera"]["events"]["a"]["species"] == ["House Sparrow (female)"]
+    assert await legacy_store.async_load() == legacy

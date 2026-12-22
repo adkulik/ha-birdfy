@@ -36,6 +36,7 @@ class BirdfySensorDescription(SensorEntityDescription):
     attrs_fn: Callable[[BirdfyDeviceState, str], dict[str, Any] | None] = lambda s, lang: None
     daily: bool = False
     status: bool = False  # needs the camera status (AWS IoT shadow)
+    history: bool = False
 
 
 def _last_time(state: BirdfyDeviceState) -> datetime | None:
@@ -65,6 +66,12 @@ SENSORS: tuple[BirdfySensorDescription, ...] = (
         value_fn=lambda s, lang: s.visits_today,
         attrs_fn=lambda s, lang: {"species": s.species_today(lang)},
         daily=True,
+    ),
+    BirdfySensorDescription(
+        key="total_visits",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda s, lang: None,
+        history=True,
     ),
     BirdfySensorDescription(
         key="motion_events_today",
@@ -136,6 +143,8 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
     def __init__(self, coordinator, serial: str, description: BirdfySensorDescription) -> None:
         super().__init__(coordinator, serial, description.key)
         self.entity_description = description
+        if description.history:
+            self._unrecorded_attributes = frozenset({"species", "first_seen", "last_seen", "visits_by_day", "visits_by_hour"})
 
     @property
     def available(self) -> bool:
@@ -145,10 +154,14 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
+        if self.entity_description.history:
+            return self.coordinator.history.total(self._serial)
         return self.entity_description.value_fn(self.state_data, self.coordinator.language)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.history:
+            return self.coordinator.history.summary(self._serial, self.coordinator.language)
         return self.entity_description.attrs_fn(self.state_data, self.coordinator.language)
 
     @property

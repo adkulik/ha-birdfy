@@ -7,6 +7,24 @@ from custom_components.birdfy_connect import api as api_mod
 from custom_components.birdfy_connect.api import BirdfyApi, BirdfyAuthError, hash_password
 
 
+async def test_event_history_page():
+    from unittest.mock import AsyncMock
+
+    api = BirdfyApi(AsyncMock(), "mock@example.com", "hash", "udid")
+    api._get = AsyncMock(return_value={"data": {"events": [
+        {"alarmId": "older", "alertTime": 1700000000000, "aiRecognitionStatus": "auto_success"},
+    ], "startKey": {"page": 3}}})
+    events, cursor = await api.async_get_event_page(
+        "S1", cursor={"page": 2}, start_ms=1690000000000, end_ms=1701000000000
+    )
+    assert [event.alarm_id for event in events] == ["older"]
+    assert cursor == {"page": 3}
+    params = api._get.call_args.kwargs["params"]
+    assert params["startKey"] == '{"page":2}'
+    assert params["startTime"] == 1690000000000
+    assert params["endTime"] == 1701000000000
+
+
 @pytest.fixture
 async def fake(socket_enabled, aiohttp_server, monkeypatch):
     state = {"logins": 0, "expire_once": True}

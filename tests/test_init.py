@@ -51,6 +51,7 @@ def api_patch(events):
         patch(f"{p}.user_id", "42"),
         patch(f"{p}.async_get_devices", AsyncMock(return_value=[DEVICE])),
         patch(f"{p}.async_get_events", AsyncMock(side_effect=lambda *a, **k: list(events))),
+        patch(f"{p}.async_get_event_page", AsyncMock(return_value=([], None))),
         patch(f"{p}.async_get_event_picture", AsyncMock(side_effect=lambda sn, e: f"JPEG-{e.alarm_id}".encode())),
     ]
 
@@ -104,6 +105,9 @@ async def test_setup_and_new_visit(hass):
         today = hass.states.get("sensor.eteto_visits_today")
         assert today.state == "2"
         assert today.attributes["species"] == {"Great Tit": 1, "Blue Tit": 1}
+        total = hass.states.get("sensor.eteto_total_visits")
+        assert total.state == "0"
+        assert total.attributes["recording_since"]
         event_state = hass.states.get("event.eteto_bird_visit")
         assert event_state.state == "unknown"  # no event fired for old visits
         photo = hass.states.get("image.eteto_last_visit_photo")

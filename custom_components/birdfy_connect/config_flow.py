@@ -33,6 +33,7 @@ from homeassistant.helpers.selector import (
 
 from .api import BirdfyApi, BirdfyAuthError, BirdfyError, hash_password
 from .const import (
+    CONF_HISTORY_DAYS,
     CONF_PASSWORD_HASH,
     CONF_SCAN_INTERVAL,
     CONF_SPECIES_LANGUAGE,
@@ -160,6 +161,7 @@ class BirdfyOptionsFlow(OptionsFlow):
                 data={
                     CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
                     CONF_SPECIES_LANGUAGE: user_input[CONF_SPECIES_LANGUAGE],
+                    CONF_HISTORY_DAYS: int(user_input.get(CONF_HISTORY_DAYS, self.config_entry.options.get(CONF_HISTORY_DAYS, 0))),
                 }
             )
         current = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -188,6 +190,13 @@ class BirdfyOptionsFlow(OptionsFlow):
                 vol.Required(CONF_SPECIES_LANGUAGE, default=language): SelectSelector(
                     SelectSelectorConfig(
                         options=languages,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_HISTORY_DAYS, default=str(self.config_entry.options.get(CONF_HISTORY_DAYS, 0))): SelectSelector(
+                    SelectSelectorConfig(
+                        options=["0", "7", "30", "90", "365", "-1"],
+                        translation_key="history_days",
                         mode=SelectSelectorMode.DROPDOWN,
                     )
                 ),

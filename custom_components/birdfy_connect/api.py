@@ -908,6 +908,27 @@ class BirdfyApi:
         events.sort(key=lambda e: e.timestamp, reverse=True)
         return events
 
+    async def async_get_event_page(
+        self, serial: str, *, limit: int = 100, cursor: Any = None,
+        start_ms: int | None = None, end_ms: int | None = None,
+    ) -> tuple[list[BirdfyEvent], Any]:
+        """Fetch a page of historical events, using Birdfy's opaque cursor."""
+        params: dict[str, Any] = {"limit": limit, "ignoreAiLabels": "false", "reverse": 1}
+        if cursor is not None:
+            params["startKey"] = json.dumps(cursor, separators=(",", ":")) if isinstance(cursor, dict) else cursor
+        if start_ms is not None:
+            params["startTime"] = start_ms
+        if end_ms is not None:
+            params["endTime"] = end_ms
+        data = _unwrap(await self._get(f"{self.api_base}/devices/{serial}/events", params=params))
+        rows = data.get("events") if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            raise BirdfyError("Unexpected Birdfy history response")
+        events = [event for row in rows if isinstance(row, dict)
+                  if (event := BirdfyEvent.from_api(row)) is not None and event.timestamp]
+        events.sort(key=lambda event: event.timestamp, reverse=True)
+        return events, data.get("startKey") if isinstance(data, dict) else None
+
     async def async_get_event_picture_urls(self, serial: str, event: BirdfyEvent) -> list[str]:
         """Fresh, short-lived links to all photos of one event, in order (never stored)."""
         data = await self._request(
