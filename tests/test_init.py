@@ -869,3 +869,97 @@ async def test_siren_and_light(hass):
     finally:
         for x in patches:
             x.stop()
+
+
+async def test_nest_stories(hass, caplog):
+    from homeassistant.components import media_source
+    from homeassistant.components.media_player import BrowseError
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.birdfy_connect.api import BirdfyError
+
+    caplog.set_level("DEBUG")
+    assert await async_setup_component(hass, "media_source", {})
+    nest = BirdfyDevice(serial="NEST1", name="Nest", raw={"productCode": "N01"})
+    cdn = "https://cdn-nvs-eu-central-1-story.netvue.co/20261218"
+    first = {"deviceStory": "x", "eventTime": 1797242600000, "objects": [{"desc": "Great Tit"}],
+             "eventFileList": [f"{cdn}/b_1080_1920_1.mp4", "nvs-eu-central-1-story:20261218/a_1080_1920_0.mp4"]}
+    second = {"deviceStory": "x", "eventTime": 1797242700000, "objects": [],
+              "eventFileList": [f"{cdn}/c_1080_1920_0.jpg", "junk", None]}
+    calls = []
+    fail = False
+
+    async def get(self, url, params=None):
+        calls.append((url.split("/story/")[1], dict(params)))
+        if fail:
+            raise BirdfyError("HTTP 500 from Birdfy API")
+        if url.endswith("/detail"):
+            return {"enabled": True, "storyId": 7, "storyName": "Spring", "storyStartTime": 1797000000000}
+        if url.endswith("/history/list"):
+            return {"stories": [
+                {"storyId": 7, "storyStatus": "x", "storyStartTime": 1797000000000, "storyEndTime": 0},
+                {"storyId": 3, "storyStatus": "x", "storyStartTime": 1770000000000, "storyEndTime": 1775000000000}]}
+        if params.get("startKey") == "K2":
+            return {"moments": [second, {"bad": 1}]}
+        return {"moments": [first], "startKey": "K2"}
+
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[nest, DEVICE])), patch(f"{p}._get", get)]
+    for x in patches:
+        x.start()
+    try:
+        entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+            CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "u"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        base = f"media-source://{DOMAIN}/NEST1"
+
+        async def browse(path):
+            return await media_source.async_browse_media(hass, path)
+
+        assert [c.title for c in (await browse(base)).children] == ["Stories", "Videos", "Photos"]
+        feeder = await browse(f"media-source://{DOMAIN}/SN123")
+        assert [c.title for c in feeder.children] == ["Videos", "Photos"]
+        assert not calls  # nothing is requested until Stories is opened
+
+        stories = await browse(f"{base}/stories")
+        assert [c.identifier for c in stories.children] == ["NEST1/story/7", "NEST1/story/3"]
+        assert stories.children[0].title.endswith("– Spring")
+        story = await browse(f"{base}/story/7")
+        assert [c.identifier.rsplit("/", 1)[1] for c in story.children] == ["1797242700000", "1797242600000"]
+        photo, clip = story.children
+        assert photo.media_content_type == "image/jpeg" and not photo.can_expand
+        assert clip.media_content_type == "video/mp4" and clip.can_expand
+        assert clip.title.endswith("– Great Tit")
+        files = await browse(f"{base}/story/7/1797242600000")
+        assert [c.title.rsplit(" ", 1)[1] for c in files.children] == ["(inside)", "(outside)"]
+
+        listed = len(calls)
+        main = await media_source.async_resolve_media(hass, f"{base}/story/7/1797242600000", None)
+        assert (main.url, main.mime_type) == (f"{cdn}/a_1080_1920_0.mp4", "video/mp4")
+        outside = await media_source.async_resolve_media(hass, f"{base}/story/7/1797242600000/1", None)
+        assert outside.url == f"{cdn}/b_1080_1920_1.mp4"
+        assert len(calls) == listed  # opening a recording reuses the list
+        for bad in ("7/1797242600000/2", "7/1", "7/1797242600000/x"):
+            with pytest.raises(media_source.Unresolvable):
+                await media_source.async_resolve_media(hass, f"{base}/story/{bad}", None)
+
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        layout = diag["devices"][0]["stories"]
+        assert layout["stories"] == 2 and layout["files"] == {"total": 2, "links": 1, "usable": 2}
+        assert diag["devices"][1]["stories"] is None
+        assert "cdn-nvs" not in json.dumps(diag) and "1797242600000" not in json.dumps(diag)
+        assert "Spring" not in json.dumps(layout)
+        assert "cdn-nvs" not in caplog.text and "_1080_1920_" not in caplog.text
+
+        fail = True
+        for path in ("stories", "story/7"):
+            with pytest.raises(BrowseError):
+                await browse(f"{base}/{path}")
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        assert diag["devices"][0]["stories"] == {"error": "HTTP 500 from Birdfy API"}
+    finally:
+        for x in patches:
+            x.stop()

@@ -8,11 +8,18 @@ Identifiers: ``<serial>`` (camera), ``<serial>/videos`` and ``<serial>/photos``
 attribute, and the folder of its clips), ``<serial>/<alarm_id>/<n>`` (clip n,
 from 0; on dual-lens cameras 1 is the second lens), ``<serial>/photo/<alarm_id>`` (a visit's main photo, and the
 folder of all its photos) and ``<serial>/photo/<alarm_id>/<n>`` (photo n, from 0).
+
+Nest boxes: ``<serial>/stories``, ``<serial>/story/<story_id>`` (its recordings)
+and ``<serial>/story/<story_id>/<moment_id>[/<n>]`` (a recording, and its file n).
 """
 
 from __future__ import annotations
 
-from homeassistant.components.media_player import MediaClass, MediaType
+from datetime import datetime
+import time
+from urllib.parse import urlsplit
+
+from homeassistant.components.media_player import BrowseError, MediaClass, MediaType
 from homeassistant.components.media_source import (
     BrowseMediaSource,
     MediaSource,
@@ -23,12 +30,15 @@ from homeassistant.components.media_source import (
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .api import BirdfyError
+from .api import BirdfyError, BirdfyStoryMoment, stream_number
 from .const import DOMAIN
 from .coordinator import BirdfyCoordinator, BirdfyDeviceState
 
 # How many recent visits the media browser lists per camera.
 BROWSE_LIMIT = 50
+
+# A story's list is kept this long, so that opening a recording needs no new list.
+STORY_CACHE_SECONDS = 600
 
 
 async def async_get_media_source(hass: HomeAssistant) -> BirdfyMediaSource:
@@ -88,13 +98,24 @@ class BirdfyMediaSource(MediaSource):
     def __init__(self, hass: HomeAssistant) -> None:
         super().__init__(DOMAIN)
         self.hass = hass
+        self._stories: dict[tuple[str, str], tuple[float, list[BirdfyStoryMoment]]] = {}
 
     async def async_resolve_media(self, item: MediaSourceItem) -> PlayMedia:
         parts = (item.identifier or "").split("/")
+        if len(parts) in (4, 5) and parts[1] == "story" and all(parts):
+            found = find_camera(self.hass, parts[0])
+            if not found:
+                raise Unresolvable("Unknown Birdfy camera")
+            moment = await self._story_moment(*found, parts[2], parts[3])
+            index = _photo_index(parts[4]) if len(parts) == 5 else 0
+            if index >= len(moment.files):
+                raise Unresolvable("Birdfy has no such file for this recording")
+            url = moment.files[index]
+            return PlayMedia(url, "video/mp4" if _is_video(url) else "image/jpeg")
         if len(parts) in (3, 4) and parts[1] == "photo" and parts[0] and parts[2]:
             index = _photo_index(parts[3]) if len(parts) == 4 else 0
             return PlayMedia(await async_photo_url(self.hass, parts[0], parts[2], index), "image/jpeg")
-        if len(parts) in (2, 3) and all(parts) and parts[1] not in ("videos", "photos", "photo"):
+        if len(parts) in (2, 3) and all(parts) and parts[1] not in ("videos", "photos", "photo", "stories", "story"):
             index = _photo_index(parts[2]) if len(parts) == 3 else 0
             return PlayMedia(await async_video_url(self.hass, parts[0], parts[1], index), "video/mp4")
         raise Unresolvable("Not a Birdfy visit")
@@ -107,6 +128,15 @@ class BirdfyMediaSource(MediaSource):
         found = find_camera(self.hass, serial)
         if not found:
             raise Unresolvable("Unknown Birdfy camera")
+        if folder == "stories":
+            return await self._story_list(*found)
+        if folder.startswith("story/"):
+            parts = folder.split("/")
+            if len(parts) == 2 and parts[1]:
+                return await self._story(*found, parts[1])
+            if len(parts) == 3 and all(parts):
+                return await self._story_files(*found, parts[1], parts[2])
+            raise Unresolvable("Not a Birdfy story")
         if folder.startswith("photo/"):
             return await self._visit_photos(*found, folder.split("/", 1)[1])
         if folder and "/" not in folder and folder not in ("videos", "photos"):
@@ -161,6 +191,8 @@ class BirdfyMediaSource(MediaSource):
             )
             for folder, title in (("videos", "Videos"), ("photos", "Photos"))
         ]
+        if state.device.is_nest:
+            folders.insert(0, _folder(f"{serial}/stories", "Stories"))
         return BrowseMediaSource(
             domain=DOMAIN,
             identifier=serial,
@@ -292,6 +324,133 @@ class BirdfyMediaSource(MediaSource):
             children_media_class=MediaClass.VIDEO,
             children=children,
         )
+
+
+    # --- Stories of nest boxes ---
+
+    async def _story_list(
+        self, coordinator: BirdfyCoordinator, state: BirdfyDeviceState
+    ) -> BrowseMediaSource:
+        serial = state.device.serial
+        try:
+            stories = await coordinator.api.async_get_stories(serial)
+        except BirdfyError as err:
+            raise BrowseError(f"Birdfy did not return the stories: {err}") from err
+        children = []
+        for story in stories:
+            title = coordinator.translate(story.name) or "Story"
+            if story.start:
+                title = f"{_local(story.start):%Y-%m-%d} – {title}"
+            children.append(_folder(f"{serial}/story/{story.story_id}", title))
+        return _folder(f"{serial}/stories", f"{state.device.name} – Stories", children)
+
+    async def _story(
+        self, coordinator: BirdfyCoordinator, state: BirdfyDeviceState, story_id: str
+    ) -> BrowseMediaSource:
+        serial = state.device.serial
+        try:
+            moments = await self._story_moments(coordinator, serial, story_id, refresh=True)
+        except BirdfyError as err:
+            raise BrowseError(f"Birdfy did not return the recordings: {err}") from err
+        children = [
+            _file(
+                f"{serial}/story/{story_id}/{moment.moment_id}",
+                _moment_title(coordinator, moment),
+                moment.files[0],
+                can_expand=len(moment.files) > 1,
+            )
+            for moment in moments
+            if moment.files
+        ]
+        return _folder(f"{serial}/story/{story_id}", f"{state.device.name} – Stories", children)
+
+    async def _story_files(
+        self,
+        coordinator: BirdfyCoordinator,
+        state: BirdfyDeviceState,
+        story_id: str,
+        moment_id: str,
+    ) -> BrowseMediaSource:
+        serial = state.device.serial
+        moment = await self._story_moment(coordinator, state, story_id, moment_id)
+        title = _moment_title(coordinator, moment)
+        base = f"{serial}/story/{story_id}/{moment_id}"
+        children = []
+        for index, url in enumerate(moment.files):
+            lens = {0: "inside", 1: "outside"}.get(stream_number(url))
+            label = lens or f"{index + 1}/{len(moment.files)}"
+            children.append(_file(f"{base}/{index}", f"{title} ({label})", url))
+        return _folder(base, title, children)
+
+    async def _story_moments(
+        self, coordinator: BirdfyCoordinator, serial: str, story_id: str, refresh: bool = False
+    ) -> list[BirdfyStoryMoment]:
+        cached = self._stories.get((serial, story_id))
+        if cached and not refresh and time.monotonic() - cached[0] < STORY_CACHE_SECONDS:
+            return cached[1]
+        moments = await coordinator.api.async_get_story_moments(serial, story_id)
+        self._stories = {(serial, story_id): (time.monotonic(), moments)}  # the last one only
+        return moments
+
+    async def _story_moment(
+        self,
+        coordinator: BirdfyCoordinator,
+        state: BirdfyDeviceState,
+        story_id: str,
+        moment_id: str,
+    ) -> BirdfyStoryMoment:
+        try:
+            moments = await self._story_moments(coordinator, state.device.serial, story_id)
+        except BirdfyError as err:
+            raise Unresolvable(f"Birdfy did not return the recording: {err}") from err
+        for moment in moments:
+            if moment.moment_id == moment_id:
+                return moment
+        raise Unresolvable("This recording is no longer in the story")
+
+
+def _local(timestamp: float) -> datetime:
+    return dt_util.as_local(dt_util.utc_from_timestamp(timestamp))
+
+
+def _moment_title(coordinator: BirdfyCoordinator, moment: BirdfyStoryMoment) -> str:
+    title = f"{_local(moment.timestamp):%Y-%m-%d %H:%M}"
+    labels = [coordinator.translate(label) or label for label in moment.labels]
+    return f"{title} – {', '.join(labels)}" if labels else title
+
+
+def _is_video(url: str) -> bool:
+    return not urlsplit(url).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+
+
+def _folder(
+    identifier: str, title: str, children: list[BrowseMediaSource] | None = None
+) -> BrowseMediaSource:
+    return BrowseMediaSource(
+        domain=DOMAIN,
+        identifier=identifier,
+        media_class=MediaClass.DIRECTORY,
+        media_content_type=MediaType.VIDEO,
+        title=title,
+        can_play=False,
+        can_expand=True,
+        children_media_class=MediaClass.VIDEO,
+        children=children,
+    )
+
+
+def _file(identifier: str, title: str, url: str, can_expand: bool = False) -> BrowseMediaSource:
+    video = _is_video(url)
+    return BrowseMediaSource(
+        domain=DOMAIN,
+        identifier=identifier,
+        media_class=MediaClass.VIDEO if video else MediaClass.IMAGE,
+        media_content_type="video/mp4" if video else "image/jpeg",
+        title=title,
+        can_play=True,
+        can_expand=can_expand,
+        children_media_class=MediaClass.VIDEO if can_expand else None,
+    )
 
 
 def _photo_index(value: str) -> int:

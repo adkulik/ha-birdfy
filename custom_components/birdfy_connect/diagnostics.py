@@ -62,6 +62,7 @@ async def async_get_config_entry_diagnostics(
     devices = []
     for state in coordinator.states.values():
         last = state.last_visit
+        serial = state.device.serial
         status_counts: dict[str, int] = {}
         for e in state.recent_events:
             key = f"type={e.raw.get('type')} ai={e.raw.get('aiRecognitionStatus')}"
@@ -102,6 +103,12 @@ async def async_get_config_entry_diagnostics(
                 "last_visit_species": last.species if last else None,
                 "recent_status_counts": status_counts,
                 "recent_events": [_event_summary(e.raw) for e in state.recent_events],
+                # Field names and types only; helps to adapt to real nest boxes.
+                "stories": (
+                    await coordinator.api.async_story_layout(serial)
+                    if state.device.is_nest
+                    else None
+                ),
             }
         )
     return {
