@@ -66,8 +66,11 @@ the last 7, 14 or 30 days, or all available visits. How far back depends on what
 still serves (about a month on a Feeder Metal 2 4K). Visits missed while Home Assistant was offline or
 Birdfy was unreachable are caught up after a restart, after a failed poll and
 every six hours, and import progress survives restarts. While the chosen
-import range is being read, the total stays unknown, so long-term statistics
-do not record the imported visits as one jump. The `recording_since` and
+import range is being read, the total stays unknown instead of climbing step by
+step. When the import finishes, Home Assistant's own long-term statistics can
+show the imported visits as one increase on that day, because the sensor
+already counted before the import. The sensor's own daily and monthly totals
+are always on the right dates. The `recording_since` and
 `earliest_saved_visit` attributes describe the actual history coverage.
 
 A visit counts once, including unidentified bird detections. Each identified
