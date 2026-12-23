@@ -42,7 +42,9 @@ MEDIA_BACKEND = "fused-v1"
 
 # Recordings of a nest box story are listed in pages, up to this many.
 STORY_PAGE_SIZE = 50
-STORY_MAX_PAGES = 10
+STORY_MAX_PAGES = 60
+# The current story of a nest box rarely changes; look it up this often.
+STORY_REFRESH_SECONDS = 3600
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
@@ -461,6 +463,26 @@ def _story_url(value: Any) -> str | None:
     return None
 
 
+def is_image(url: str) -> bool:
+    return urlsplit(url).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+
+
+def _story_photos(files: list[str]) -> list[str]:
+    """The photos of a nest box recording: a clip's cover has the clip's name.
+
+    That does not work for a signed link, which is only valid for the clip.
+    """
+    photos: list[str] = []
+    for url in files:
+        if not is_image(url):
+            if "?" in url or not url.lower().endswith(".mp4"):
+                continue
+            url = f"{url[:-4]}.jpg"
+        if url not in photos:
+            photos.append(url)
+    return photos
+
+
 # Labels Birdfy uses for a bird whose species it could not identify.
 GENERIC_LABELS: frozenset[str] = frozenset({"bird", "unknown bird", "unknown"})
 
@@ -612,6 +634,9 @@ class BirdfyEvent:
     candidates: list[str]
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     details: dict[str, Any] = field(default_factory=dict, repr=False)
+    # Files of a nest box recording. Playable without a login, so never logged,
+    # stored or put in attributes and diagnostics.
+    story_files: list[str] | None = field(default=None, repr=False)
 
     @property
     def pictures(self) -> list[str]:
@@ -624,6 +649,8 @@ class BirdfyEvent:
     @property
     def picture_count(self) -> int:
         """How many photos the visit has (at least 1 when it has a main photo)."""
+        if self.story_files is not None:
+            return len(_story_photos(self.story_files))
         return len(self.pictures) or (1 if self.raw.get("pic") else 0)
 
     def download_request(self, serial: str, groups: tuple[str, ...] = ("pic",)) -> dict[str, Any]:
@@ -652,6 +679,22 @@ class BirdfyEvent:
     @property
     def primary_species(self) -> str | None:
         return self.species[0] if self.species else None
+
+    @classmethod
+    def from_story(cls, moment: BirdfyStoryMoment) -> BirdfyEvent:
+        """A nest box recording as a visit, so that it works like a feeder's."""
+        named = [n for n in moment.labels if n.casefold() not in GENERIC_LABELS]
+        return cls(
+            alarm_id=moment.moment_id,
+            timestamp=moment.timestamp,
+            ai_status="auto_success",
+            species=named or list(moment.labels),
+            bird_count=1,
+            confidence=None,
+            candidates=[],
+            raw={"type": "story", "aiRecognitionStatus": "auto_success"},
+            story_files=list(moment.files),
+        )
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> BirdfyEvent | None:
@@ -739,6 +782,7 @@ class BirdfyApi:
         self._fallback = False
         self._sts: dict[str, tuple[dict[str, str], float]] = {}
         self._local_keys: dict[str, str] = {}
+        self._current_story: dict[str, tuple[str, float]] = {}
         self._vico: dict[str, tuple[dict[str, str], float]] = {}
         self._vico_region_by_serial: dict[str, str] = {}
 
@@ -931,6 +975,8 @@ class BirdfyApi:
 
     async def async_get_event_picture_urls(self, serial: str, event: BirdfyEvent) -> list[str]:
         """Fresh, short-lived links to all photos of one event, in order (never stored)."""
+        if event.story_files is not None:
+            return _story_photos(event.story_files)
         data = await self._request(
             "POST",
             f"{CENTRAL_API}/event/downloadLink",
@@ -1001,6 +1047,8 @@ class BirdfyApi:
         player and never stored or logged. Dual-lens cameras return the
         second lens's clip after the main one.
         """
+        if event.story_files is not None:
+            return [url for url in event.story_files if not is_image(url)]
         data = await self._request(
             "POST",
             f"{CENTRAL_API}/event/downloadLink",
@@ -1056,7 +1104,15 @@ class BirdfyApi:
             "serialNumber": serial, "storyId": story_id, "limit": STORY_PAGE_SIZE,
         }
         for _ in range(STORY_MAX_PAGES):
-            data = await self._async_story_get("moments/list", params)
+            try:
+                data = await self._async_story_get("moments/list", params)
+            except BirdfyAuthError:
+                raise
+            except BirdfyError as err:
+                if not moments:
+                    raise
+                _LOGGER.debug("Story list is incomplete: %s", err)
+                break
             for item in data.get("moments") or []:
                 moment = BirdfyStoryMoment.from_api(item)
                 if moment:
@@ -1068,6 +1124,30 @@ class BirdfyApi:
                 break
             params["startKey"] = str(key)
         return sorted(moments.values(), key=lambda moment: moment.timestamp, reverse=True)
+
+    async def async_get_story_events(self, serial: str) -> list[BirdfyEvent] | None:
+        """The latest recordings of a nest box as visits, newest first.
+
+        None when the nest box has no story.
+        """
+        cached = self._current_story.get(serial)
+        if cached and time.monotonic() - cached[1] < STORY_REFRESH_SECONDS:
+            story_id = cached[0]
+        else:
+            story = BirdfyStory.from_api(
+                await self._async_story_get("detail", {"serialNumber": serial})
+            )
+            if story is None:
+                return None
+            story_id = story.story_id
+            self._current_story[serial] = (story_id, time.monotonic())
+        data = await self._async_story_get(
+            "moments/list",
+            {"serialNumber": serial, "storyId": story_id, "limit": STORY_PAGE_SIZE},
+        )
+        moments = [m for m in map(BirdfyStoryMoment.from_api, data.get("moments") or []) if m]
+        moments.sort(key=lambda moment: moment.timestamp, reverse=True)
+        return [BirdfyEvent.from_story(moment) for moment in moments]
 
     async def async_story_layout(self, serial: str) -> dict[str, Any]:
         """The layout of the Stories responses for diagnostics (never their values)."""

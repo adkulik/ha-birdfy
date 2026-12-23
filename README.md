@@ -93,10 +93,12 @@ clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
   dual-lens cameras both lenses' photos), so you can pick the nicest shot.
   On dual-lens cameras a visit in **Videos** opens the same way, with the clip
   of each lens (the second lens's clip is the second one).
-- **Birdfy Nest (experimental):** nest boxes record Stories instead of visits.
+- **Birdfy Nest:** nest boxes record Stories instead of visits.
   Media → **Birdfy** → nest → **Stories** lists each story and its recordings,
-  with the clips of the inside and outside camera. Nothing is requested from
-  Birdfy until you open the folder.
+  with the clips of the inside and outside camera. The recordings of the current
+  story also count as visits, so the visit sensors, the event and the photo work
+  like on a feeder. Birdfy deletes the files of a story some time after it ends;
+  such recordings can still be listed, but do not play.
 - **`video` attribute** (`media-source://…`): play it on a media player, e.g.
   `media_player.play_media` with `media_content_id: "{{ state_attr('sensor.feeder_last_visitor', 'video') }}"`
   and `media_content_type: video/mp4`.
@@ -212,7 +214,7 @@ for any Birdfy camera.
 | Birdfy Feeder (VicoHome) | `M16` | ✅ | ? (status via the device's own region, thanks @m4tthall73) |
 | Birdfy Cam 4K | `Q95` | ✅ | ? |
 | Birdfy Feeder Metal | `O34`, `O20` | ✅ | ? |
-| Birdfy Nest (wooden nest box) | `N01` | Battery, Wi-Fi and 🧪 Stories in the media browser (experimental); no visits, as the nest records Stories instead | ✅ inside camera, ? outside camera |
+| Birdfy Nest (wooden nest box) | `N01` | ✅ (its Stories, thanks @grychofr) | ✅ inside camera, ? outside camera |
 | Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from datetime import datetime
 import time
-from urllib.parse import urlsplit
 
 from homeassistant.components.media_player import BrowseError, MediaClass, MediaType
 from homeassistant.components.media_source import (
@@ -30,7 +29,7 @@ from homeassistant.components.media_source import (
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .api import BirdfyError, BirdfyStoryMoment, stream_number
+from .api import BirdfyError, BirdfyStoryMoment, is_image, stream_number
 from .const import DOMAIN
 from .coordinator import BirdfyCoordinator, BirdfyDeviceState
 
@@ -111,7 +110,7 @@ class BirdfyMediaSource(MediaSource):
             if index >= len(moment.files):
                 raise Unresolvable("Birdfy has no such file for this recording")
             url = moment.files[index]
-            return PlayMedia(url, "video/mp4" if _is_video(url) else "image/jpeg")
+            return PlayMedia(url, "image/jpeg" if is_image(url) else "video/mp4")
         if len(parts) in (3, 4) and parts[1] == "photo" and parts[0] and parts[2]:
             index = _photo_index(parts[3]) if len(parts) == 4 else 0
             return PlayMedia(await async_photo_url(self.hass, parts[0], parts[2], index), "image/jpeg")
@@ -419,10 +418,6 @@ def _moment_title(coordinator: BirdfyCoordinator, moment: BirdfyStoryMoment) -> 
     return f"{title} – {', '.join(labels)}" if labels else title
 
 
-def _is_video(url: str) -> bool:
-    return not urlsplit(url).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
-
-
 def _folder(
     identifier: str, title: str, children: list[BrowseMediaSource] | None = None
 ) -> BrowseMediaSource:
@@ -440,7 +435,7 @@ def _folder(
 
 
 def _file(identifier: str, title: str, url: str, can_expand: bool = False) -> BrowseMediaSource:
-    video = _is_video(url)
+    video = not is_image(url)
     return BrowseMediaSource(
         domain=DOMAIN,
         identifier=identifier,
