@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import datetime, timedelta
 import logging
@@ -23,12 +24,18 @@ _MAX_STALLS = 3
 _CATCH_UP_INTERVAL = timedelta(hours=6)
 
 
+_PLACEHOLDERS = {"", "bird", "unknown", "unknown bird", "none"}
+
+
+def _species_labels(labels: list[str]) -> list[str]:
+    """Labels that name a species, without "(male)" or "(female)"; no placeholders."""
+    names = (re.sub(r"\s*\((male|female)\)$", "", label.strip(), flags=re.I)
+             for label in labels if isinstance(label, str))
+    return [name for name in names if name.lower() not in _PLACEHOLDERS]
+
+
 def _names(labels: list[str], language: str) -> set[str]:
-    return {
-        translate(re.sub(r"\s*\((male|female)\)$", "", label.strip(), flags=re.I), language)
-        for label in labels
-        if isinstance(label, str) and label.strip().lower() not in {"", "bird", "unknown", "none"}
-    }
+    return {translate(name, language) for name in _species_labels(labels)}
 
 
 def _store_key(entry_id: str) -> str:
@@ -57,10 +64,18 @@ class VisitHistory:
 
     async def async_load(self) -> None:
         """Load native records and the legacy companion snapshot read-only."""
-        if stored := await self._store.async_load():
+        # Home Assistant moves a corrupt file aside; a readable one of the wrong shape
+        # (edited by hand, for example) is ignored rather than stopping the setup.
+        stored = await self._store.async_load()
+        if isinstance(stored, dict) and isinstance(stored.get("cameras"), dict):
             self._data = stored
-        if legacy := await self._legacy_store.async_load():
-            self._legacy = legacy.get("events", {})
+        elif stored is not None:
+            _LOGGER.warning("Ignoring the stored visit history: it has an unexpected format")
+        legacy = await self._legacy_store.async_load()
+        if isinstance(legacy, dict) and isinstance(legacy.get("events"), dict):
+            self._legacy = legacy["events"]
+        elif legacy is not None:
+            _LOGGER.warning("Ignoring the Birdfy Local Archive history: it has an unexpected format")
 
     def _camera(self, serial: str, now: datetime) -> dict[str, Any]:
         cameras = self._data["cameras"]
@@ -138,6 +153,9 @@ class VisitHistory:
             return False
         record = {"timestamp": event.timestamp, "species": list(event.species)}
         previous = camera["events"].get(event.alarm_id)
+        if previous and _species_labels(previous["species"]) and not _species_labels(record["species"]):
+            # A placeholder ("unknown", "bird") must not replace an identified species.
+            record["species"] = previous["species"]
         # An incomplete later AI result must not erase an earlier identification.
         if previous and previous["species"] and not record["species"]:
             return False
@@ -172,11 +190,13 @@ class VisitHistory:
         for event in events:
             if event.timestamp >= start or event.alarm_id in camera["events"]:
                 self._record(camera, event)
-        requested = serial in self._catch_up_requested
-        self._catch_up_requested.discard(serial)
+        # A catch-up requested while an import or another catch-up is still running
+        # waits for it, so the visits missed meanwhile are still found.
         if not camera.get("pending") and (
-            requested or now - dt_util.parse_datetime(camera["last_sync"]) >= _CATCH_UP_INTERVAL
+            serial in self._catch_up_requested
+            or now - dt_util.parse_datetime(camera["last_sync"]) >= _CATCH_UP_INTERVAL
         ):
+            self._catch_up_requested.discard(serial)
             self._start_catch_up(camera, now)
         pending = camera.get("pending")
         if pending and not self.days and (pending["start_ms"] is None or pending["start_ms"] < math.ceil(start * 1000)):
@@ -216,10 +236,29 @@ class VisitHistory:
                 done = True
             elif cursor and cursor != pending.get("cursor"):
                 pending["cursor"], done = cursor, False
+                pending.pop("stalls", None)
+            elif not cursor and pending.get("cursor"):
+                # A camera that pages with a cursor sends none on its last page: done.
+                done = True
             elif not cursor and progressed:
                 # Some cameras return no cursor: step the end of the window back instead.
+                # The window keeps the oldest moment, so visits sharing it that did not
+                # fit on this page are read next (the ones already read are known).
                 pending.pop("cursor", None)
-                pending["page_end_ms"], done = oldest - 1, False
+                pending["page_end_ms"], done = oldest + 1, False
+                pending.pop("stalls", None)
+            elif not cursor and "page_end_ms" in pending and all(
+                pending["page_end_ms"] - 1 <= int(event.timestamp * 1000) <= pending["page_end_ms"]
+                for event in page
+            ):
+                # Only visits at the very end of the window came back: move past that
+                # moment, as before, to read anything older (an empty page ends it).
+                if pending["start_ms"] is not None and oldest - 1 < pending["start_ms"]:
+                    # That moment is the start of the range: nothing older is wanted.
+                    done = True
+                else:
+                    pending["page_end_ms"], done = oldest - 1, False
+                    pending.pop("stalls", None)
             else:
                 # Preserve the unfinished window if the API stalls, but give up after a
                 # few tries so a stuck import cannot block later catch-ups forever.
@@ -274,6 +313,10 @@ class VisitHistory:
         self._dirty = False
         try:
             await self._store.async_save(self._data)
+        except asyncio.CancelledError:
+            # Stopped mid-save (e.g. while Home Assistant shuts down): save next time.
+            self._dirty = True
+            raise
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Could not save the visit history")
             self._dirty = True
