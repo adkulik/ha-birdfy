@@ -50,6 +50,20 @@ _LOGGER = logging.getLogger(__name__)
 PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 
+
+def _history_choice(days: int) -> str:
+    """Option value for a stored import range; -1 means all available visits."""
+    return "all" if days == -1 else str(days)
+
+
+def _history_days(choice: str | None) -> int:
+    if choice == "all":
+        return -1
+    try:
+        return int(choice or 0)
+    except ValueError:
+        return 0
+
 class BirdfyConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Birdfy."""
 
@@ -161,7 +175,9 @@ class BirdfyOptionsFlow(OptionsFlow):
                 data={
                     CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
                     CONF_SPECIES_LANGUAGE: user_input[CONF_SPECIES_LANGUAGE],
-                    CONF_HISTORY_DAYS: int(user_input.get(CONF_HISTORY_DAYS, self.config_entry.options.get(CONF_HISTORY_DAYS, 0))),
+                    CONF_HISTORY_DAYS: _history_days(user_input.get(
+                        CONF_HISTORY_DAYS, _history_choice(self.config_entry.options.get(CONF_HISTORY_DAYS, 0))
+                    )),
                 }
             )
         current = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -193,9 +209,9 @@ class BirdfyOptionsFlow(OptionsFlow):
                         mode=SelectSelectorMode.DROPDOWN,
                     )
                 ),
-                vol.Optional(CONF_HISTORY_DAYS, default=str(self.config_entry.options.get(CONF_HISTORY_DAYS, 0))): SelectSelector(
+                vol.Optional(CONF_HISTORY_DAYS, default=_history_choice(self.config_entry.options.get(CONF_HISTORY_DAYS, 0))): SelectSelector(
                     SelectSelectorConfig(
-                        options=["0", "7", "30", "90", "365", "-1"],
+                        options=["0", "7", "30", "90", "365", "all"],
                         translation_key="history_days",
                         mode=SelectSelectorMode.DROPDOWN,
                     )

@@ -19,6 +19,7 @@ from .species import translate
 _LOGGER = logging.getLogger(__name__)
 _PAGES_PER_POLL = 2
 _PAGE_SIZE = 100
+_MAX_STALLS = 3
 _CATCH_UP_INTERVAL = timedelta(hours=6)
 
 
@@ -199,11 +200,16 @@ class VisitHistory:
                 pending.pop("cursor", None)
                 pending["page_end_ms"], done = oldest - 1, False
             else:
-                # Preserve the unfinished window and watermark if the API stalls.
-                _LOGGER.debug("Birdfy history paging stopped making progress for %s; retrying later", serial)
-                self._retry_after[serial] = now + timedelta(minutes=5)
+                # Preserve the unfinished window if the API stalls, but give up after a
+                # few tries so a stuck import cannot block later catch-ups forever.
+                pending["stalls"] = pending.get("stalls", 0) + 1
                 self._dirty = True
-                break
+                if pending["stalls"] < _MAX_STALLS:
+                    _LOGGER.debug("Birdfy history paging stopped making progress for %s; retrying later", serial)
+                    self._retry_after[serial] = now + timedelta(minutes=5)
+                    break
+                _LOGGER.warning("Birdfy history paging for %s made no progress; import finished early", serial)
+                done = True
             if done:
                 camera["last_sync"] = dt_util.utc_from_timestamp(pending["end_ms"] / 1000).isoformat()
                 camera.pop("pending")

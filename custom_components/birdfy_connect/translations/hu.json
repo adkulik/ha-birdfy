@@ -49,7 +49,7 @@
         "30": "30 nap",
         "90": "90 nap",
         "365": "365 nap",
-        "-1": "Minden elérhető látogatás"
+        "all": "Minden elérhető látogatás"
       }
     }
   },

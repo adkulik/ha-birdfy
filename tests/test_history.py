@@ -254,3 +254,33 @@ async def test_lost_connection_requests_catch_up(hass):
     assert api.async_get_event_page.call_count == 1
     await history.async_update(api, "camera", [])
     assert api.async_get_event_page.call_count == 1  # only once per request
+
+
+async def test_stalled_import_finishes_after_a_few_tries(hass):
+    now = dt_util.utcnow().timestamp()
+    api = AsyncMock()
+    api.async_get_event_page.return_value = ([event("a", now - 60, ["Wren"])], {"page": 1})
+    history = VisitHistory(hass, "entry", -1)
+    await history.async_load()
+    for _ in range(3):
+        history._retry_after.clear()
+        await history.async_update(api, "camera", [])
+    assert history.total("camera") == 1
+    assert not history.summary("camera", "en")["history_import_pending"]
+
+
+def test_history_range_option_values():
+    import json
+    import re
+    from pathlib import Path
+
+    from custom_components.birdfy_connect.config_flow import _history_choice, _history_days
+
+    assert _history_choice(-1) == "all" and _history_days("all") == -1
+    assert _history_choice(30) == "30" and _history_days("30") == 30
+    assert _history_days(None) == 0
+    root = Path(__file__).parent.parent / "custom_components" / "birdfy_connect"
+    for path in [root / "strings.json", *sorted((root / "translations").glob("*.json"))]:
+        options = json.loads(path.read_text(encoding="utf-8"))["selector"]["history_days"]["options"]
+        # hassfest: keys are [a-z0-9-_]+ and cannot start or end with - or _.
+        assert all(re.fullmatch(r"[a-z0-9]([a-z0-9-_]*[a-z0-9])?", key) for key in options), path
