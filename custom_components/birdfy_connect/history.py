@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timedelta
 import logging
+import math
 import re
 from typing import Any
 
@@ -106,7 +107,10 @@ class VisitHistory:
 
     def _start_catch_up(self, camera: dict[str, Any], now: datetime) -> None:
         previous = dt_util.parse_datetime(camera["last_sync"])
-        camera["pending"] = {"start_ms": int((previous - timedelta(minutes=5)).timestamp() * 1000),
+        start = previous - timedelta(minutes=5)
+        if not self.days:
+            start = max(start, dt_util.parse_datetime(camera["recording_since"]))
+        camera["pending"] = {"start_ms": math.ceil(start.timestamp() * 1000),
                              "end_ms": int(now.timestamp() * 1000), "cursor": None}
         self._dirty = True
 
@@ -154,6 +158,12 @@ class VisitHistory:
             requested or now - dt_util.parse_datetime(camera["last_sync"]) >= _CATCH_UP_INTERVAL
         ):
             self._start_catch_up(camera, now)
+        pending = camera.get("pending")
+        if pending and not self.days and (pending["start_ms"] is None or pending["start_ms"] < math.ceil(start * 1000)):
+            # Also correct unfinished catch-up windows saved by older versions.
+            camera["pending"] = {"start_ms": math.ceil(start * 1000),
+                                 "end_ms": pending["end_ms"], "cursor": None}
+            self._dirty = True
         if serial in self._retry_after and now < self._retry_after[serial]:
             return
         for _ in range(_PAGES_PER_POLL):
@@ -180,7 +190,7 @@ class VisitHistory:
             progressed = oldest is not None and (previous_oldest is None or oldest < previous_oldest)
             if oldest is not None:
                 pending["oldest_ms"] = oldest if previous_oldest is None else min(oldest, previous_oldest)
-            if not page or (pending["start_ms"] is not None and oldest is not None and oldest <= pending["start_ms"]):
+            if not page or (pending["start_ms"] is not None and oldest is not None and oldest < pending["start_ms"]):
                 done = True
             elif cursor and cursor != pending.get("cursor"):
                 pending["cursor"], done = cursor, False
@@ -189,9 +199,11 @@ class VisitHistory:
                 pending.pop("cursor", None)
                 pending["page_end_ms"], done = oldest - 1, False
             else:
-                # A repeated cursor or a page that is no older than the last one.
-                _LOGGER.debug("Birdfy history paging stopped making progress for %s", serial)
-                done = True
+                # Preserve the unfinished window and watermark if the API stalls.
+                _LOGGER.debug("Birdfy history paging stopped making progress for %s; retrying later", serial)
+                self._retry_after[serial] = now + timedelta(minutes=5)
+                self._dirty = True
+                break
             if done:
                 camera["last_sync"] = dt_util.utc_from_timestamp(pending["end_ms"] / 1000).isoformat()
                 camera.pop("pending")

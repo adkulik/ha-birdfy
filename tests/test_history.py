@@ -1,7 +1,7 @@
 """Visit history, migration and catch-up tests."""
 
 from datetime import timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -24,7 +24,7 @@ async def test_history_counts_and_resume(hass):
     second = event("b", now - 20, ["unknown"])
     motion = event("motion", now - 10, bird=False)
     api = AsyncMock()
-    api.async_get_event_page.side_effect = [([first, second], {"page": 2}), ([first, motion], None)]
+    api.async_get_event_page.side_effect = [([first, second, first, motion], {"page": 2}), ([], None)]
     history = VisitHistory(hass, "entry", 7)
     await history.async_load()
     await history.async_update(api, "camera1", [first, second, motion])
@@ -37,11 +37,11 @@ async def test_history_counts_and_resume(hass):
 
     restarted = VisitHistory(hass, "entry", 7)
     await restarted.async_load()
-    api.async_get_event_page.side_effect = None
-    api.async_get_event_page.return_value = ([first, event("c", dt_util.utcnow().timestamp(), ["Wren"])], None)
+    api.async_get_event_page.side_effect = [([first, event("c", dt_util.utcnow().timestamp(), ["Wren"])], None), ([], None)]
     await restarted.async_update(api, "camera1", [first])
     assert restarted.total("camera1") == 3
     assert restarted.summary("camera1", "en")["species"] == {"Wren": 2, "House Sparrow": 1}
+    api.async_get_event_page.side_effect = None
     api.async_get_event_page.return_value = ([], None)
     await restarted.async_update(api, "camera2", [])
     assert restarted.total("camera2") == 0
@@ -112,7 +112,7 @@ async def test_history_pages_without_cursor_step_back_the_window(hass):
     assert not history.summary("camera", "en")["history_import_pending"]
 
 
-async def test_history_stops_when_paging_repeats(hass):
+async def test_history_repeated_cursor_preserves_pending_import(hass):
     now = dt_util.utcnow().timestamp()
     page = [event("a", now - 60, ["Wren"])]
     api = AsyncMock()
@@ -121,7 +121,64 @@ async def test_history_stops_when_paging_repeats(hass):
     await history.async_load()
     await history.async_update(api, "camera", [])
     assert api.async_get_event_page.call_count == 2
+    assert history.summary("camera", "en")["history_import_pending"]
+    camera = history._data["cameras"]["camera"]
+    assert camera["last_sync"] == camera["recording_since"]
+    assert camera["pending"]["cursor"] == {"page": 1}
+    await history.async_update(api, "camera", [])
+    assert api.async_get_event_page.call_count == 2  # backed off
+    await history.async_save()
+
+    restarted = VisitHistory(hass, "entry", -1)
+    await restarted.async_load()
+    older = event("b", now - 120, ["Wren"])
+    api.async_get_event_page.side_effect = [([older], {"page": 2}), ([], None)]
+    await restarted.async_update(api, "camera", [])
+    assert api.async_get_event_page.call_args_list[2].kwargs["cursor"] == {"page": 1}
+    assert restarted.total("camera") == 2
+    assert not restarted.summary("camera", "en")["history_import_pending"]
+
+
+async def test_no_history_catch_up_respects_recording_start(hass):
+    api = AsyncMock()
+    history = VisitHistory(hass, "entry", 0)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    camera = history._data["cameras"]["camera"]
+    start = dt_util.parse_datetime(camera["recording_since"])
+    before = event("before", (start - timedelta(minutes=2)).timestamp(), ["Wren"])
+    after = event("after", (start + timedelta(seconds=1)).timestamp(), ["Wren"])
+    api.async_get_event_page.return_value = ([after, before], None)
+    history.request_catch_up()
+    with patch("custom_components.birdfy_connect.history.dt_util.utcnow", return_value=start + timedelta(seconds=2)):
+        await history.async_update(api, "camera", [])
+    assert api.async_get_event_page.call_args.kwargs["start_ms"] >= start.timestamp() * 1000
+    assert set(camera["events"]) == {"after"}
     assert not history.summary("camera", "en")["history_import_pending"]
+
+
+async def test_no_history_repairs_saved_catch_up_window(hass):
+    api = AsyncMock()
+    history = VisitHistory(hass, "entry", 0)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    camera = history._data["cameras"]["camera"]
+    start = dt_util.parse_datetime(camera["recording_since"])
+    before = event("before", (start - timedelta(minutes=2)).timestamp(), ["Wren"])
+    after = event("after", (start + timedelta(seconds=1)).timestamp(), ["Wren"])
+    camera["pending"] = {"start_ms": int(before.timestamp * 1000),
+                         "end_ms": int((start + timedelta(seconds=2)).timestamp() * 1000),
+                         "cursor": {"stale": True}}
+    await history.async_save()
+
+    restarted = VisitHistory(hass, "entry", 0)
+    await restarted.async_load()
+    api.async_get_event_page.return_value = ([after, before], None)
+    await restarted.async_update(api, "camera", [])
+    assert api.async_get_event_page.call_args.kwargs["cursor"] is None
+    assert api.async_get_event_page.call_args.kwargs["start_ms"] >= start.timestamp() * 1000
+    assert restarted.total("camera") == 1
+    assert not restarted.summary("camera", "en")["history_import_pending"]
 
 
 async def test_history_failure_never_stops_the_poll(hass):
