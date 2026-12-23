@@ -107,9 +107,25 @@ VICOHOME_TICKET_FIELDS = (
 )
 
 
+# Kinds of AWS keys: for the camera's owner and for an account it is shared with.
+STS_OWNER = 1
+STS_SHARED = 2
+
 # Capability bits the Birdfy app reads from the device's "ability" masks.
 ABILITY_CN_LIGHT = 1 << 10
 ABILITY_CN2_SIREN = 1 << 30
+
+
+def _reason(data: Any) -> str:
+    """Birdfy's own explanation of an error, without IDs, links' keys or emails."""
+    text = (data.get("msg") or data.get("message")) if isinstance(data, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    text = re.sub(r"[^\s@\"]+@[^\s@\"]+", "<email>", text)
+    text = re.sub(r"[A-Za-z0-9_+=-]{24,}", "<id>", text)
+    text = re.sub(r"(?<=%2F)\w+(?=%2F)", "<id>", text)
+    text = re.sub(r"\d{6,}", "<id>", text)
+    return f": {' '.join(text.split())[:240]}"
 
 
 def _swap_domain(url: str) -> str:
@@ -571,6 +587,7 @@ class StatusRouteAttempt:
     code: int | str | None = None
     http_status: int | None = None
     thing_name: str | None = None  # AWS only: "serialNumber" or "addxSn", never the value
+    key_type: str | None = None  # AWS only: "shared" for the keys of a shared account
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -583,6 +600,7 @@ class StatusRouteAttempt:
                 "code": self.code,
                 "http_status": self.http_status,
                 "thing_name": self.thing_name,
+                "key_type": self.key_type,
             }.items()
             if value is not None
         }
@@ -780,7 +798,8 @@ class BirdfyApi:
         self._region = DEFAULT_REGION
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
         self._fallback = False
-        self._sts: dict[str, tuple[dict[str, str], float]] = {}
+        self._sts: dict[tuple[str, int], tuple[dict[str, str], float]] = {}
+        self._sts_types: dict[str, int] = {}  # the kind of keys that works, per camera
         self._local_keys: dict[str, str] = {}
         self._current_story: dict[str, tuple[str, float]] = {}
         self._vico: dict[str, tuple[dict[str, str], float]] = {}
@@ -924,7 +943,7 @@ class BirdfyApi:
             if status == 401:
                 raise BirdfyAuthError(f"Request rejected (HTTP {status})")
             if status >= 400:
-                raise BirdfyError(f"HTTP {status} from Birdfy API")
+                raise BirdfyError(f"HTTP {status} from Birdfy API{_reason(data)}")
             return data
         raise BirdfyError("Request failed")  # pragma: no cover
 
@@ -1165,14 +1184,29 @@ class BirdfyApi:
 
     # --- Camera status (battery, Wi-Fi) from the AWS IoT device shadow ---
 
-    async def _async_iot_credentials(self, group_id: str) -> dict[str, str]:
+    def _iot_key_types(self, device: BirdfyDevice) -> tuple[int, ...]:
+        """The kinds of AWS keys to try, the most likely one first.
+
+        AWS refuses the owner's kind of keys to an account the camera is only
+        shared with, and the other way round.
+        """
+        known = self._sts_types.get(device.serial)
+        if known is None:
+            owner = device.raw.get("ownerID")
+            shared = owner is not None and self._userid and str(owner) != str(self._userid)
+            known = STS_SHARED if shared else STS_OWNER
+        return (known, STS_OWNER if known == STS_SHARED else STS_SHARED)
+
+    async def _async_iot_credentials(
+        self, group_id: str, key_type: int = STS_OWNER
+    ) -> dict[str, str]:
         """Short-lived AWS keys the Birdfy cloud hands out for the camera's IoT thing."""
-        cached = self._sts.get(group_id)
+        cached = self._sts.get((group_id, key_type))
         if cached and cached[1] - STS_REFRESH_MARGIN > time.time():
             return cached[0]
         data = await self._get(
             f"{self._local_endpoint}/v1/sts/client",
-            params={"type": 1, "area": "global", "groupId": group_id},
+            params={"type": key_type, "area": "global", "groupId": group_id},
         )
         data = _unwrap(data) if isinstance(data, dict) else {}
         keys = {k: data.get(k) for k in ("accessKeyId", "secretAccessKey", "sessionToken")}
@@ -1182,7 +1216,7 @@ class BirdfyApi:
         lifetime = float(lifetime) if isinstance(lifetime, (int, float)) and lifetime > 0 else 3600
         if lifetime > 10**9:  # an absolute time rather than a lifetime
             lifetime = (lifetime / 1000 if lifetime > 10**12 else lifetime) - time.time()
-        self._sts[group_id] = (keys, time.time() + lifetime)
+        self._sts[(group_id, key_type)] = (keys, time.time() + lifetime)
         return keys
 
     async def async_get_status(self, device: BirdfyDevice) -> BirdfyStatusResult:
@@ -1229,12 +1263,29 @@ class BirdfyApi:
         self, device: BirdfyDevice, attempts: list[StatusRouteAttempt]
     ) -> BirdfyStatusResult:
         """Read status from the AWS IoT shadow, recording redacted attempts."""
+        first, second = self._iot_key_types(device)
         try:
-            keys = await self._async_iot_credentials(str(device.group_id))
+            return await self._async_iot_shadow(device, attempts, first)
+        except BirdfyError as err:
+            if err.http_status not in (401, 403) or err.category != "http_error":
+                raise
+            try:
+                return await self._async_iot_shadow(device, attempts, second)
+            except BirdfyError as second_err:
+                _LOGGER.debug("AWS IoT refused both kinds of keys (%s)", second_err)
+            raise
+
+    async def _async_iot_shadow(
+        self, device: BirdfyDevice, attempts: list[StatusRouteAttempt], key_type: int
+    ) -> BirdfyStatusResult:
+        shared = "shared" if key_type == STS_SHARED else None
+        try:
+            keys = await self._async_iot_credentials(str(device.group_id), key_type)
         except BirdfyError as err:
             attempts.append(
                 StatusRouteAttempt(
                     route="aws_iot",
+                    key_type=shared,
                     region=device.iot_region,
                     result="error",
                     category=err.category or "credentials",
@@ -1271,6 +1322,7 @@ class BirdfyApi:
                 attempts.append(
                     StatusRouteAttempt(
                         route="aws_iot",
+                        key_type=shared,
                         region=device.iot_region,
                         result="error",
                         category="request_failed",
@@ -1295,9 +1347,11 @@ class BirdfyApi:
             )
             if status == 200 and isinstance(data, dict):
                 self._remember_local_key(device, data)
+                self._sts_types[device.serial] = key_type
                 attempts.append(
                     StatusRouteAttempt(
                         route="aws_iot",
+                        key_type=shared,
                         region=device.iot_region,
                         result="ok",
                         http_status=status,
@@ -1313,6 +1367,7 @@ class BirdfyApi:
             attempts.append(
                 StatusRouteAttempt(
                     route="aws_iot",
+                    key_type=shared,
                     region=device.iot_region,
                     result="error",
                     category="http_error" if status != 200 else "invalid_response",
@@ -1325,7 +1380,7 @@ class BirdfyApi:
                 break
         if status in (401, 403):
             # The keys may have been revoked early; fetch new ones next time.
-            self._sts.pop(str(device.group_id), None)
+            self._sts.pop((str(device.group_id), key_type), None)
         err = BirdfyError(
             f"HTTP {status} from AWS IoT", category="http_error", code=status,
             http_status=status,
@@ -1383,8 +1438,14 @@ class BirdfyApi:
         topic = quote(f"dc/{device.serial}/control", safe="")
         url = f"{IOT_SCHEME}://{device.iot_endpoint}/topics/{topic}?qos=0"
         status = None
-        for _ in range(2):
-            keys = await self._async_iot_credentials(str(device.group_id))
+        first, second = self._iot_key_types(device)
+        for key_type in (first, first, second):
+            try:
+                keys = await self._async_iot_credentials(str(device.group_id), key_type)
+            except BirdfyError:
+                if status is None:
+                    raise
+                break  # report the refusal, not the missing second kind of keys
             headers = _sigv4_headers(
                 "POST",
                 url,
@@ -1409,11 +1470,13 @@ class BirdfyApi:
                     code=type(err).__name__,
                 ) from err
             if status == 200:
+                self._sts_types[device.serial] = key_type
                 return
             if status not in (401, 403):
                 break
-            # The keys may have been revoked early: try once with new ones.
-            self._sts.pop(str(device.group_id), None)
+            # The keys may have been revoked early: try once with new ones,
+            # then with the other kind of keys.
+            self._sts.pop((str(device.group_id), key_type), None)
         raise BirdfyError(
             f"HTTP {status} from AWS IoT",
             category="http_error",

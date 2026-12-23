@@ -55,11 +55,14 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
     async def sts(request):
         assert request.query["groupId"] == "G1" and request.headers["x-nvs-signature"]
         state["sts"] = state.get("sts", 0) + 1
+        state["key_type"] = request.query["type"]
         return web.json_response({"accessKeyId": "AKID", "secretAccessKey": "SECRET",
                                   "sessionToken": "STOK", "expireTime": 3600})
 
     async def shadow(request):
         assert request.match_info["thing"] == "S1"
+        if state.get("only_type", state["key_type"]) != state["key_type"]:
+            return web.json_response({"message": "Forbidden"}, status=403)
         assert request.headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKID/")
         assert "/eu-central-1/iotdata/aws4_request" in request.headers["Authorization"]
         assert request.headers["x-amz-security-token"] == "STOK"
@@ -330,6 +333,7 @@ async def test_vicohome_status_falls_back_to_iot():
     dev = BirdfyDevice.from_api({"serialNumber": "S2", "productCode": "L14", "addxSn": "AX2",
                                  "onAddx": True, "iotEndpoint": "x.iot", "groupId": 1})
     api = BirdfyApi.__new__(BirdfyApi)
+    api._sts_types, api._userid = {}, None
     vico_err = BirdfyError("x", category="rejected", code=-2132, http_status=200)
     vico_err.status_route = "vicohome"
     vico_err.status_attempts = [StatusRouteAttempt(
@@ -438,7 +442,7 @@ async def test_commands(fake, caplog):
         fake["publish_codes"] = [403, 200]
         await api.async_set_light(cam, False)
         assert fake["sts"] == before + 1
-        fake["publish_codes"] = [403, 403]
+        fake["publish_codes"] = [403, 403, 403]
         with pytest.raises(api_mod.BirdfyError, match="403"):
             await api.async_set_light(cam, False)
         with pytest.raises(api_mod.BirdfyError):
@@ -464,3 +468,42 @@ def test_sigv4_post_with_encoded_topic_matches_botocore():
         SigV4Auth(Credentials("AKID", "SECRET", "STOK"), "iotdata", "eu-central-1").add_auth(req)
     ours = api_mod._sigv4_headers("POST", url, "eu-central-1", "AKID", "SECRET", "STOK", now, b'{"a":1}')
     assert ours["Authorization"].split("Signature=")[1] == req.headers["Authorization"].split("Signature=")[1]
+
+
+async def test_shared_account_uses_the_other_kind_of_keys(fake):
+    async with aiohttp.ClientSession() as s:
+        # Refused with the owner's keys: the shared ones are tried and remembered.
+        api = BirdfyApi(s, "a@b.hu", hash_password("ok"), "android-1")
+        await api.async_login()
+        fake["only_type"] = "2"
+        cam = _camera(fake["host"])
+        result = await api.async_get_status(cam)
+        assert result.status.battery is not None
+        assert [(a.http_status, a.key_type) for a in result.attempts] == [(403, None), (200, "shared")]
+        assert [a.key_type for a in (await api.async_get_status(cam)).attempts] == ["shared"]
+        fake["publish_codes"] = [200]
+        await api.async_set_light(cam, True)
+        assert fake["key_type"] == "2"
+
+        # Known to belong to someone else: no need to try the owner's keys first.
+        api = BirdfyApi(s, "a@b.hu", hash_password("ok"), "android-1")
+        await api.async_login()
+        result = await api.async_get_status(_camera(fake["host"], ownerID="someone-else"))
+        assert len(result.attempts) == 1
+
+        # Refused both ways: the first refusal is reported, with both attempts.
+        fake["only_type"] = "none"
+        with pytest.raises(api_mod.BirdfyError, match="403") as err:
+            await api.async_get_status(cam)
+        assert [a.key_type for a in err.value.status_attempts] == ["shared", None]
+
+
+def test_error_reason_hides_ids():
+    msg = ('Post "https://afnmeajrvu9n4.iot.us-west-2.amazonaws.com/topics/ds%2F9371234567890%2Fplay?qos=0": '
+           "tls: failed to verify certificate: x509: certificate signed by unknown authority")
+    reason = api_mod._reason({"ret": 9, "msg": msg})
+    assert "certificate signed by unknown authority" in reason and "9371234567890" not in reason
+    hidden = api_mod._reason({"message": "user own@x.hu token " + "aB3" * 20 + " device 12345678"})
+    assert "own@" not in hidden and "aB3aB3" not in hidden and "12345678" not in hidden
+    for empty in (None, [], {}, {"msg": ""}, {"msg": 5}):
+        assert api_mod._reason(empty) == ""
