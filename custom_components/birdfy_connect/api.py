@@ -588,6 +588,7 @@ class StatusRouteAttempt:
     http_status: int | None = None
     thing_name: str | None = None  # AWS only: "serialNumber" or "addxSn", never the value
     key_type: str | None = None  # AWS only: "shared" for the keys of a shared account
+    detail: str | None = None  # Birdfy's explanation, without IDs, tokens and emails
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -601,6 +602,7 @@ class StatusRouteAttempt:
                 "http_status": self.http_status,
                 "thing_name": self.thing_name,
                 "key_type": self.key_type,
+                "detail": self.detail,
             }.items()
             if value is not None
         }
@@ -943,7 +945,12 @@ class BirdfyApi:
             if status == 401:
                 raise BirdfyAuthError(f"Request rejected (HTTP {status})")
             if status >= 400:
-                raise BirdfyError(f"HTTP {status} from Birdfy API{_reason(data)}")
+                raise BirdfyError(
+                    f"HTTP {status} from Birdfy API{_reason(data)}",
+                    category="http_error",
+                    code=status,
+                    http_status=status,
+                )
             return data
         raise BirdfyError("Request failed")  # pragma: no cover
 
@@ -1288,9 +1295,10 @@ class BirdfyApi:
                     key_type=shared,
                     region=device.iot_region,
                     result="error",
-                    category=err.category or "credentials",
+                    category="credentials",
                     code=err.code,
                     http_status=err.http_status,
+                    detail=str(err),
                 )
             )
             err.status_route = "aws_iot"

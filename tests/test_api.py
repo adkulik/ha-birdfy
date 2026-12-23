@@ -56,6 +56,8 @@ async def fake(socket_enabled, aiohttp_server, monkeypatch):
         assert request.query["groupId"] == "G1" and request.headers["x-nvs-signature"]
         state["sts"] = state.get("sts", 0) + 1
         state["key_type"] = request.query["type"]
+        if state["key_type"] in state.get("no_keys", ()):
+            return web.json_response({"ret": 1, "msg": "No Device Exist"}, status=400)
         return web.json_response({"accessKeyId": "AKID", "secretAccessKey": "SECRET",
                                   "sessionToken": "STOK", "expireTime": 3600})
 
@@ -507,3 +509,17 @@ def test_error_reason_hides_ids():
     assert "own@" not in hidden and "aB3aB3" not in hidden and "12345678" not in hidden
     for empty in (None, [], {}, {"msg": ""}, {"msg": 5}):
         assert api_mod._reason(empty) == ""
+
+
+async def test_owner_refused_and_no_shared_keys(fake):
+    """As in #51: AWS refuses the owner, and there are no keys of the other kind."""
+    async with aiohttp.ClientSession() as s:
+        api = BirdfyApi(s, "a@b.hu", hash_password("ok"), "android-1")
+        await api.async_login()
+        fake["only_type"], fake["no_keys"] = "none", ("2",)
+        with pytest.raises(api_mod.BirdfyError, match="HTTP 403 from AWS IoT") as err:
+            await api.async_get_status(_camera(fake["host"]))
+        owner, shared = [a.as_dict() for a in err.value.status_attempts]
+        assert owner["category"] == "http_error" and owner["http_status"] == 403
+        assert shared["category"] == "credentials" and shared["http_status"] == 400
+        assert shared["detail"] == "HTTP 400 from Birdfy API: No Device Exist"
