@@ -65,8 +65,7 @@ async def test_history_starts_now_and_retries_failed_page(hass):
     await history.async_save()
     history = VisitHistory(hass, "entry", 30)
     await history.async_load()
-    api.async_get_event_page.side_effect = None
-    api.async_get_event_page.return_value = ([old], None)
+    api.async_get_event_page.side_effect = [([old], None), ([], None)]
     await history.async_update(api, "camera", [])
     assert history.total("camera") == 1
 
@@ -188,7 +187,8 @@ async def test_history_failure_never_stops_the_poll(hass):
     await history.async_load()
     now = dt_util.utcnow().timestamp()
     await history.async_update(api, "camera", [event("live", now + 5, ["Wren"])])
-    assert history.total("camera") == 1
+    assert list(history._data["cameras"]["camera"]["events"]) == ["live"]
+    assert history.total("camera") is None  # the import range is still pending
     assert history.summary("camera", "en")["history_import_pending"]
 
 
@@ -284,3 +284,51 @@ def test_history_range_option_values():
         options = json.loads(path.read_text(encoding="utf-8"))["selector"]["history_days"]["options"]
         # hassfest: keys are [a-z0-9-_]+ and cannot start or end with - or _.
         assert all(re.fullmatch(r"[a-z0-9]([a-z0-9-_]*[a-z0-9])?", key) for key in options), path
+
+
+def test_bird_detection_without_recognition_counts_everywhere():
+    failed = BirdfyEvent(alarm_id="x", timestamp=1.0, species=[], ai_status="auto_error",
+                         bird_count=0, confidence=None, candidates=[], raw={"labelMask": 32})
+    motion = BirdfyEvent(alarm_id="y", timestamp=1.0, species=[], ai_status="auto_error",
+                         bird_count=0, confidence=None, candidates=[], raw={"labelMask": 4})
+    broken = BirdfyEvent(alarm_id="z", timestamp=1.0, species=[], ai_status="auto_error",
+                         bird_count=0, confidence=None, candidates=[], raw={"labelMask": "x"})
+    assert failed.is_bird and not motion.is_bird and not broken.is_bird
+
+
+async def test_total_is_unknown_until_the_import_has_finished(hass):
+    now = dt_util.utcnow().timestamp()
+    api = AsyncMock()
+    api.async_get_event_page.side_effect = [
+        ([event("a", now - 60, ["Wren"])], {"page": 1}),
+        ([event("b", now - 120, ["Wren"])], {"page": 2}),
+        ([], None),
+    ]
+    history = VisitHistory(hass, "entry", 30)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    assert history.total("camera") is None
+    await history.async_update(api, "camera", [])
+    assert history.total("camera") == 2
+    # Later catch-ups count normally and never hide the total.
+    history.request_catch_up()
+    api.async_get_event_page.side_effect = None
+    api.async_get_event_page.return_value = ([event("c", now - 30, ["Wren"])], {"page": 9})
+    await history.async_update(api, "camera", [])
+    assert history.summary("camera", "en")["history_import_pending"]
+    assert history.total("camera") == 3
+
+
+async def test_removing_the_entry_deletes_only_its_history(hass):
+    from unittest.mock import patch
+
+    from custom_components.birdfy_connect.history import async_remove_history
+
+    removed = []
+
+    async def remove(store):
+        removed.append(store.key)
+
+    with patch.object(Store, "async_remove", remove):
+        await async_remove_history(hass, "entry")
+    assert removed == ["birdfy_connect.history.entry"]

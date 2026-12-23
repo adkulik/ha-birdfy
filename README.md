@@ -39,6 +39,8 @@ For each camera on the account:
 
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
+A bird detection whose species could not be recognized does count, as an
+unidentified visit.
 
 ## How it works
 
@@ -63,7 +65,9 @@ feature is first used. In the integration options, choose how many earlier days
 to import (or all available visits). How far back depends on what Birdfy
 still serves (about a month on a Feeder Metal 2 4K). Visits missed while Home Assistant was offline or
 Birdfy was unreachable are caught up after a restart, after a failed poll and
-every six hours, and import progress survives restarts. The `recording_since` and
+every six hours, and import progress survives restarts. While the chosen
+import range is being read, the total stays unknown, so long-term statistics
+do not record the imported visits as one jump. The `recording_since` and
 `earliest_saved_visit` attributes describe the actual history coverage.
 
 A visit counts once, including unidentified bird detections. Each identified

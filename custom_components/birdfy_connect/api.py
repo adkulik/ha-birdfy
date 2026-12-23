@@ -30,6 +30,7 @@ import aiohttp
 from yarl import URL
 
 _LOGGER = logging.getLogger(__name__)
+BIRD_LABEL_MASK = 32  # labelMask bit for a bird detection
 
 UCID = "b3cf543b57"
 USER_AGENT = "Birdfy/1.19.2 (build 123960) NetvueSDK/1.6.1 Android/12"
@@ -673,8 +674,17 @@ class BirdfyEvent:
 
     @property
     def is_bird(self) -> bool:
-        """True when Birdfy's AI found at least one bird."""
-        return bool(self.species) or self.ai_status == "auto_success"
+        """True when Birdfy's AI found at least one bird.
+
+        Label mask bit 32 marks a bird detection, which also counts when the
+        species recognition itself failed (an unidentified visit).
+        """
+        if self.species or self.ai_status == "auto_success":
+            return True
+        try:
+            return bool(int(self.raw.get("labelMask") or 0) & BIRD_LABEL_MASK)
+        except (TypeError, ValueError):
+            return False
 
     @property
     def primary_species(self) -> str | None:

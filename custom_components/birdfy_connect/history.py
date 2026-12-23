@@ -23,14 +23,6 @@ _MAX_STALLS = 3
 _CATCH_UP_INTERVAL = timedelta(hours=6)
 
 
-def _bird(event: BirdfyEvent) -> bool:
-    """Include Birdfy's generic bird detections as unidentified visits."""
-    try:
-        return event.is_bird or bool(int(event.raw.get("labelMask", 0)) & 32)
-    except (ValueError, TypeError):
-        return event.is_bird
-
-
 def _names(labels: list[str], language: str) -> set[str]:
     return {
         translate(re.sub(r"\s*\((male|female)\)$", "", label.strip(), flags=re.I), language)
@@ -39,11 +31,20 @@ def _names(labels: list[str], language: str) -> set[str]:
     }
 
 
+def _store_key(entry_id: str) -> str:
+    return f"{DOMAIN}.history.{entry_id}"
+
+
+async def async_remove_history(hass, entry_id: str) -> None:
+    """Delete the stored history of a removed config entry (never the companion's)."""
+    await Store(hass, 1, _store_key(entry_id)).async_remove()
+
+
 class VisitHistory:
     """Store raw species and timestamps, without media or account credentials."""
 
     def __init__(self, hass, entry_id: str, days: int) -> None:
-        self._store = Store(hass, 1, f"{DOMAIN}.history.{entry_id}")
+        self._store = Store(hass, 1, _store_key(entry_id))
         self._legacy_store = Store(hass, 1, "birdfy_archive.history")
         self.days = days
         self._data: dict[str, Any] = {"cameras": {}}
@@ -99,8 +100,11 @@ class VisitHistory:
             camera["days"] = self.days
             if self.days:
                 start = None if self.days == -1 else now - timedelta(days=self.days)
+                # "import" keeps the total unknown until the range has been read, so
+                # long-term statistics do not see the imported visits as one jump.
                 camera["pending"] = {"start_ms": int(start.timestamp() * 1000) if start else None,
-                                     "end_ms": int(now.timestamp() * 1000), "cursor": None}
+                                     "end_ms": int(now.timestamp() * 1000), "cursor": None,
+                                     "import": True}
             else:
                 self._start_catch_up(camera, now)
             self._dirty = True
@@ -116,7 +120,7 @@ class VisitHistory:
         self._dirty = True
 
     def _record(self, camera: dict[str, Any], event: BirdfyEvent) -> None:
-        if not event.alarm_id or not event.timestamp or not _bird(event):
+        if not event.alarm_id or not event.timestamp or not event.is_bird:
             return
         record = {"timestamp": event.timestamp, "species": list(event.species)}
         previous = camera["events"].get(event.alarm_id)
@@ -227,8 +231,12 @@ class VisitHistory:
             return
         self._dirty = False
 
-    def total(self, serial: str) -> int:
-        return len(self._data["cameras"].get(serial, {}).get("events", {}))
+    def total(self, serial: str) -> int | None:
+        """Visit count, or None while an import range is still being read."""
+        camera = self._data["cameras"].get(serial, {})
+        if (camera.get("pending") or {}).get("import"):
+            return None
+        return len(camera.get("events", {}))
 
     def summary(self, serial: str, language: str) -> dict[str, Any]:
         """Derive counts and first/last seen from the original event labels."""
