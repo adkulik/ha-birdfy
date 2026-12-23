@@ -922,7 +922,6 @@ async def test_nest_stories(hass, caplog):
         assert [c.title for c in (await browse(base)).children] == ["Stories", "Videos", "Photos"]
         feeder = await browse(f"media-source://{DOMAIN}/SN123")
         assert [c.title for c in feeder.children] == ["Videos", "Photos"]
-        assert not calls  # nothing is requested until Stories is opened
 
         stories = await browse(f"{base}/stories")
         assert [c.identifier for c in stories.children] == ["NEST1/story/7", "NEST1/story/3"]
@@ -963,3 +962,109 @@ async def test_nest_stories(hass, caplog):
     finally:
         for x in patches:
             x.stop()
+
+
+async def test_nest_recordings_count_as_visits(hass, caplog):
+    from homeassistant.components import media_source
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.birdfy_connect.api import BirdfyError
+
+    caplog.set_level("DEBUG")
+    assert await async_setup_component(hass, "media_source", {})
+    nest = BirdfyDevice(serial="NEST1", name="Nest", raw={"productCode": "N01"})
+    empty = BirdfyDevice(serial="NEST2", name="Empty", raw={"productCode": "N01"})
+    cdn = "https://cdn-nvs-eu-central-1-story.netvue.co/x"
+    now = int(time.time() * 1000)
+
+    def moment(ago, name, label=None, query=""):
+        return {"eventTime": now - ago * 1000, "objects": [{"desc": label}] if label else [],
+                "eventFileList": [f"{cdn}/{name}_1080_1920_1.mp4{query}", f"{cdn}/{name}_1080_1920_0.mp4{query}"]}
+
+    moments = [moment(40 * 86400, "old"), moment(2, "a", "Great Tit")]
+    calls = []
+    fail = False
+
+    async def get(self, url, params=None):
+        path = url.split("/story/")[1]
+        calls.append(path)
+        if fail:
+            raise BirdfyError("HTTP 500 from Birdfy API")
+        if path == "detail":
+            return {"enabled": True, "storyId": 7} if params["serialNumber"] == "NEST1" else {"enabled": False}
+        return {"moments": list(moments), "startKey": "more"}
+
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    normal = AsyncMock(return_value=[])
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[nest, empty])),
+        patch(f"{p}.async_get_events", normal), patch(f"{p}._get", get)]
+    for x in patches:
+        x.start()
+    try:
+        entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+            CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "u"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        assert hass.states.get("sensor.nest_last_visitor").state == "Great Tit"
+        assert hass.states.get("sensor.empty_last_visitor").state == "unknown"
+        assert {c.args[0] for c in normal.await_args_list} == {"NEST2"}
+        assert calls.count("moments/list") == 1  # one page per check
+        state = coordinator.states["NEST1"]
+        assert state.photo is not None
+
+        # Photo and clips come from the recording itself.
+        event = state.last_visit
+        assert await coordinator.api.async_get_event_picture_urls("NEST1", event) == [
+            f"{cdn}/a_1080_1920_0.jpg", f"{cdn}/a_1080_1920_1.jpg"]
+        video = hass.states.get("sensor.nest_last_visitor").attributes["video"]
+        assert (await media_source.async_resolve_media(hass, video, None)).url == f"{cdn}/a_1080_1920_0.mp4"
+
+        # A new recording fires the visit event once; a signed link has no cover.
+        moments.append(moment(0, "b", query="?sig=1"))
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert len(state.new_visits) == 1
+        assert hass.states.get("event.nest_bird_visit").state not in ("unknown", "unavailable")
+        assert state.last_visit.picture_count == 0
+        assert calls.count("detail") == 3  # NEST1 once, the one without a story each time
+        await coordinator.async_refresh()
+        assert state.new_visits == []
+
+        # Trouble with the stories does not take down the account.
+        fail = True
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success and len(state.recent_events) == 3
+        fail = False
+        diag = json.dumps(await async_get_config_entry_diagnostics(hass, entry))
+        assert "cdn-nvs" not in diag and "cdn-nvs" not in caplog.text
+        everything = str([s.attributes for s in hass.states.async_all() if s.domain != "camera"])
+        assert "cdn-nvs" not in everything
+    finally:
+        for x in patches:
+            x.stop()
+
+
+async def test_long_story_lists_everything_and_survives_a_failing_page():
+    from custom_components.birdfy_connect.api import BirdfyApi, BirdfyError
+
+    api = BirdfyApi(AsyncMock(), "a@b.hu", "h", "u")
+    pages = 30
+
+    async def get(url, params=None):
+        page = int(params.get("startKey", 0))
+        if page == fail_at:
+            raise BirdfyError("HTTP 500")
+        return {"moments": [{"eventTime": 1797242600000 - (page * 50 + i) * 60000, "eventFileList": []}
+                            for i in range(50)], "startKey": str(page + 1) if page + 1 < pages else None}
+
+    api._get = get
+    fail_at = None
+    assert len(await api.async_get_story_moments("S", "7")) == 1500
+    fail_at = 4
+    assert len(await api.async_get_story_moments("S", "7")) == 200
+    fail_at = 0
+    with pytest.raises(BirdfyError):
+        await api.async_get_story_moments("S", "7")

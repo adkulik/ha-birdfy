@@ -152,8 +152,24 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
             raise UpdateFailed(str(err)) from err
         return self.states
 
+    async def _async_get_events(self, state: BirdfyDeviceState) -> list[BirdfyEvent]:
+        serial = state.device.serial
+        if state.device.is_nest:
+            # Nest boxes record Stories; their normal event list stays empty.
+            try:
+                events = await self.api.async_get_story_events(serial)
+            except BirdfyAuthError:
+                raise
+            except BirdfyError as err:
+                # Keep the other cameras of the account working.
+                _LOGGER.debug("%s: could not read the stories: %s", state.device.name, err)
+                return state.recent_events
+            if events is not None:
+                return events
+        return await self.api.async_get_events(serial, EVENT_FETCH_LIMIT)
+
     async def _async_update_device(self, state: BirdfyDeviceState) -> None:
-        events = await self.api.async_get_events(state.device.serial, EVENT_FETCH_LIMIT)
+        events = await self._async_get_events(state)
         state.recent_events = events
         visits = [e for e in events if e.is_bird]
 
