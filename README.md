@@ -61,8 +61,8 @@ unidentified visit.
 ## Long-term visit statistics
 
 Each camera has a persistent total visits sensor. Recording starts when the
-feature is first used. In the integration options, choose how many earlier days
-to import (or all available visits). How far back depends on what Birdfy
+feature is first used. In the integration options, choose whether to import
+the last 7, 14 or 30 days, or all available visits. How far back depends on what Birdfy
 still serves (about a month on a Feeder Metal 2 4K). Visits missed while Home Assistant was offline or
 Birdfy was unreachable are caught up after a restart, after a failed poll and
 every six hours, and import progress survives restarts. While the chosen

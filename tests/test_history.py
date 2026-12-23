@@ -279,6 +279,8 @@ def test_history_range_option_values():
     assert _history_choice(-1) == "all" and _history_days("all") == -1
     assert _history_choice(30) == "30" and _history_days("30") == 30
     assert _history_days(None) == 0
+    assert _history_choice(365) == "all" and _history_choice(0) == "0"
+    assert _history_choice(14) == "14" and _history_days("14") == 14
     root = Path(__file__).parent.parent / "custom_components" / "birdfy_connect"
     for path in [root / "strings.json", *sorted((root / "translations").glob("*.json"))]:
         options = json.loads(path.read_text(encoding="utf-8"))["selector"]["history_days"]["options"]

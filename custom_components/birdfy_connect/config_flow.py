@@ -51,9 +51,18 @@ PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWO
 
 
 
+HISTORY_CHOICES = ["0", "7", "14", "30", "all"]
+
+
 def _history_choice(days: int) -> str:
-    """Option value for a stored import range; -1 means all available visits."""
-    return "all" if days == -1 else str(days)
+    """Option value for a stored import range; -1 means all available visits.
+
+    Birdfy serves about a month of events, so a longer stored range (from an
+    earlier choice list) is shown as all available visits.
+    """
+    if days == -1 or days > 30:
+        return "all"
+    return str(days) if str(days) in HISTORY_CHOICES else "0"
 
 
 def _history_days(choice: str | None) -> int:
@@ -211,7 +220,7 @@ class BirdfyOptionsFlow(OptionsFlow):
                 ),
                 vol.Optional(CONF_HISTORY_DAYS, default=_history_choice(self.config_entry.options.get(CONF_HISTORY_DAYS, 0))): SelectSelector(
                     SelectSelectorConfig(
-                        options=["0", "7", "30", "90", "365", "all"],
+                        options=HISTORY_CHOICES,
                         translation_key="history_days",
                         mode=SelectSelectorMode.DROPDOWN,
                     )
