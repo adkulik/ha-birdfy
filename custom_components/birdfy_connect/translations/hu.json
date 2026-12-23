@@ -6,7 +6,11 @@
         "description": "Jelentkezz be egy olyan Birdfy-fiókkal, amely hozzáfér a kamerádhoz. Javasolt egy külön fiók, amellyel a kamera meg van osztva. A jelszó nem, csak annak hash-e kerül tárolásra.",
         "data": {
           "email": "E-mail",
-          "password": "Jelszó"
+          "password": "Jelszó",
+          "history_days": "Korábbi látogatások importálása"
+        },
+        "data_description": {
+          "history_days": "Milyen régre visszamenőleg olvassa be a korábbi látogatásokat a Birdfy-ból. Később a beállításokban is módosíthatod."
         }
       },
       "reauth_confirm": {

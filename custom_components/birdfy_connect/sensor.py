@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+import logging
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -20,7 +21,7 @@ from homeassistant.const import (
     UnitOfElectricPotential,
     UnitOfTemperature,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
@@ -28,6 +29,12 @@ from .coordinator import BirdfyConfigEntry, BirdfyDeviceState
 from .entity import BirdfyEntity
 from .event import visit_attributes
 from .species import translate
+from .stats_correction import async_correct_imports
+
+_LOGGER = logging.getLogger(__name__)
+# A correction that keeps failing is given up, and the statistics stay as they are.
+_MAX_CORRECTION_FAILURES = 3
+_CORRECTION_RETRY = timedelta(minutes=5)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -175,3 +182,48 @@ class BirdfyHistorySensor(BirdfySensor):
     _unrecorded_attributes = frozenset(
         {"species", "first_seen", "last_seen", "visits_by_day", "visits_by_month", "visits_by_hour"}
     )
+    def __init__(self, coordinator, serial: str, description: BirdfySensorDescription) -> None:
+        super().__init__(coordinator, serial, description)
+        self._correcting = False
+        self._retry_correction_at = dt_util.utc_from_timestamp(0)
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        super()._handle_coordinator_update()
+        if (
+            not self._correcting
+            and self.coordinator.history.corrections(self._serial)
+            and dt_util.utcnow() >= self._retry_correction_at
+        ):
+            self._correcting = True
+            # Tied to the config entry, so an unload or reload cancels it.
+            self.coordinator.config_entry.async_create_background_task(
+                self.hass, self._async_correct_statistics(),
+                f"birdfy_connect statistics correction {self._serial}",
+            )
+
+    async def _async_correct_statistics(self) -> None:
+        """Remove an import's jump from long-term statistics, without touching the count."""
+        history = self.coordinator.history
+        try:
+            if not (corrections := list(history.corrections(self._serial))):
+                return
+            try:
+                settled = await async_correct_imports(self.hass, self.entity_id, corrections)
+            except Exception:  # noqa: BLE001
+                first = corrections[0]
+                first["failures"] = first.get("failures", 0) + 1
+                given_up = first["failures"] >= _MAX_CORRECTION_FAILURES
+                _LOGGER.warning(
+                    "Could not correct the long-term statistics of %s after an import%s",
+                    self.entity_id, "; giving up" if given_up else "; retrying later", exc_info=True,
+                )
+                settled = [first] if given_up else []
+                if not given_up:
+                    history.mark_dirty()
+                    # A locked database is often busy for a while: retry later.
+                    self._retry_correction_at = dt_util.utcnow() + _CORRECTION_RETRY
+            if settled:
+                await history.async_drop_corrections(self._serial, settled)
+        finally:
+            self._correcting = False

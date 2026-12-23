@@ -61,16 +61,20 @@ unidentified visit.
 ## Long-term visit statistics
 
 Each camera has a persistent total visits sensor. Recording starts when the
-feature is first used. In the integration options, choose whether to import
+feature is first used. During setup or later in the integration options, choose whether to import
 the last 7, 14 or 30 days, or all available visits. How far back depends on what Birdfy
 still serves (about a month on a Feeder Metal 2 4K). Visits missed while Home Assistant was offline or
 Birdfy was unreachable are caught up after a restart, after a failed poll and
 every six hours, and import progress survives restarts. While the chosen
 import range is being read, the total stays unknown instead of climbing step by
-step. When the import finishes, Home Assistant's own long-term statistics can
-show the imported visits as one increase on that day, because the sensor
-already counted before the import. The sensor's own daily and monthly totals
-are always on the right dates. The `recording_since` and
+step. An import chosen during setup becomes the starting point of Home
+Assistant's long-term statistics. An import started later would show up there
+as one increase when it finishes, so a few minutes afterwards the integration
+subtracts the imported visits from the recorded sum, once, the same way as
+"Adjust sum" in Developer tools > Statistics. If the recorder is not in use or
+the correction fails, the visit count works as before and only the statistics
+keep the increase. The sensor's own daily and monthly totals are always on the
+right dates. The `recording_since` and
 `earliest_saved_visit` attributes describe the actual history coverage.
 
 A visit counts once, including unidentified bird detections. Each identified

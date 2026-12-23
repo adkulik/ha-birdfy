@@ -6,7 +6,11 @@
         "description": "Sign in with a Birdfy account that has access to your camera. A separate account that the camera is shared with is recommended. Only a hash of the password is stored.",
         "data": {
           "email": "Email",
-          "password": "Password"
+          "password": "Password",
+          "history_days": "Import earlier visits"
+        },
+        "data_description": {
+          "history_days": "How far back to read earlier visits from Birdfy. You can change this later in the options."
         }
       },
       "reauth_confirm": {

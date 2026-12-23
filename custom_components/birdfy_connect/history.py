@@ -98,15 +98,28 @@ class VisitHistory:
                 self._start_catch_up(camera, now)
         if camera["days"] != self.days:
             camera["days"] = self.days
+            previous = camera.get("pending") or {}
+            if previous.get("import"):
+                # A range changed mid-import continues the same import.
+                base = {key: previous[key] for key in ("since", "until", "added", "correct") if key in previous}
+            else:
+                # Only visits from before recording started are earlier visits; later ones
+                # are counted as they are found, like any catch-up. A camera seen for the
+                # first time (an import chosen during setup) never showed a total, so
+                # long-term statistics start at the imported total and need no correction.
+                base = {"since": now.timestamp(),
+                        "until": dt_util.parse_datetime(camera["recording_since"]).timestamp(),
+                        "added": 0, "correct": existing}
             if self.days:
                 start = None if self.days == -1 else now - timedelta(days=self.days)
-                # "import" keeps the total unknown until the range has been read, so
-                # long-term statistics do not see the imported visits as one jump.
+                # "import" keeps the total unknown until the range has been read.
                 camera["pending"] = {"start_ms": int(start.timestamp() * 1000) if start else None,
                                      "end_ms": int(now.timestamp() * 1000), "cursor": None,
                                      "import": True}
             else:
                 self._start_catch_up(camera, now)
+            if self.days or previous.get("import"):
+                camera["pending"].update({**base, "import": True})
             self._dirty = True
         return camera
 
@@ -119,18 +132,20 @@ class VisitHistory:
                              "end_ms": int(now.timestamp() * 1000), "cursor": None}
         self._dirty = True
 
-    def _record(self, camera: dict[str, Any], event: BirdfyEvent) -> None:
+    def _record(self, camera: dict[str, Any], event: BirdfyEvent) -> bool:
+        """Record a visit; True if it was not known before."""
         if not event.alarm_id or not event.timestamp or not event.is_bird:
-            return
+            return False
         record = {"timestamp": event.timestamp, "species": list(event.species)}
         previous = camera["events"].get(event.alarm_id)
         # An incomplete later AI result must not erase an earlier identification.
         if previous and previous["species"] and not record["species"]:
-            return
+            return False
         if previous != record:
             camera["events"][event.alarm_id] = record
             self._dirty = True
             self._summaries.clear()
+        return previous is None
 
     def request_catch_up(self) -> None:
         """Catch up every camera on its next update, e.g. after a lost connection."""
@@ -189,7 +204,9 @@ class VisitHistory:
             for event in page:
                 timestamp = int(event.timestamp * 1000)
                 if (pending["start_ms"] is None or timestamp >= pending["start_ms"]) and timestamp <= pending["end_ms"]:
-                    self._record(camera, event)
+                    # Count the earlier visits only this import adds, never live ones.
+                    if self._record(camera, event) and "added" in pending and event.timestamp < pending["until"]:
+                        pending["added"] += 1
             oldest = min((int(event.timestamp * 1000) for event in page), default=None)
             previous_oldest = pending.get("oldest_ms")
             progressed = oldest is not None and (previous_oldest is None or oldest < previous_oldest)
@@ -217,19 +234,49 @@ class VisitHistory:
             if done:
                 camera["last_sync"] = dt_util.utc_from_timestamp(pending["end_ms"] / 1000).isoformat()
                 camera.pop("pending")
+                self._queue_correction(camera, pending, now)
             self._dirty = True
             if done:
                 break
 
+    def _queue_correction(self, camera: dict[str, Any], pending: dict[str, Any], now: datetime) -> None:
+        """Remember how many visits a finished import added, for the statistics correction."""
+        # Not for catch-ups, imports chosen during setup, or imports started by 0.14.0.
+        added = pending.get("added", 0)
+        if pending.get("import") and pending.get("correct") and added > 0:
+            camera.setdefault("corrections", []).append(
+                {"amount": added, "since": pending["since"], "finished": now.timestamp()}
+            )
+
+    def corrections(self, serial: str) -> list[dict[str, Any]]:
+        """Statistics corrections still to be settled for a camera, oldest first."""
+        return self._data["cameras"].get(serial, {}).get("corrections", [])
+
+    def mark_dirty(self) -> None:
+        """Save on the next poll."""
+        self._dirty = True
+
+    async def async_drop_corrections(self, serial: str, settled: list[dict[str, Any]]) -> None:
+        """Remove settled corrections and save right away."""
+        camera = self._data["cameras"].get(serial, {})
+        remaining = [c for c in camera.get("corrections", []) if not any(c is s for s in settled)]
+        if remaining:
+            camera["corrections"] = remaining
+        else:
+            camera.pop("corrections", None)
+        self._dirty = True
+        await self.async_save()
+
     async def async_save(self) -> None:
         if not self._dirty:
             return
+        # Cleared first, so changes made while saving are saved next time.
+        self._dirty = False
         try:
             await self._store.async_save(self._data)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Could not save the visit history")
-            return
-        self._dirty = False
+            self._dirty = True
 
     def total(self, serial: str) -> int | None:
         """Visit count, or None while an import range is still being read."""
