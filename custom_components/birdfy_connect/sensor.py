@@ -182,6 +182,7 @@ class BirdfyHistorySensor(BirdfySensor):
     _unrecorded_attributes = frozenset(
         {"species", "first_seen", "last_seen", "visits_by_day", "visits_by_month", "visits_by_hour"}
     )
+
     def __init__(self, coordinator, serial: str, description: BirdfySensorDescription) -> None:
         super().__init__(coordinator, serial, description)
         self._correcting = False
