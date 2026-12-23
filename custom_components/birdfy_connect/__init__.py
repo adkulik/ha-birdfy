@@ -12,6 +12,7 @@ from .api import BirdfyApi
 from .const import CONF_PASSWORD_HASH, CONF_UDID, DOMAIN
 from .coordinator import BirdfyConfigEntry, BirdfyCoordinator
 from .frontend import async_setup_frontend
+from .history import async_remove_history
 from .views import BirdfyPhotoView, BirdfyVideoView, BirdfyVisitPhotoView, BirdfyVisitVideoView
 
 PLATFORMS: list[Platform] = [
@@ -34,6 +35,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> bo
         entry.data[CONF_UDID],
     )
     coordinator = BirdfyCoordinator(hass, entry, api)
+    await coordinator.history.async_load()
     await coordinator.async_load_species_names()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
@@ -82,3 +84,8 @@ def _async_remove_unsupported_vicohome_entities(
             entity_id = registry.async_get_entity_id(domain, DOMAIN, f"{serial}_{key}")
             if entity_id is not None:
                 registry.async_remove(entity_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> None:
+    """Delete the stored visit history when the integration is removed."""
+    await async_remove_history(hass, entry.entry_id)

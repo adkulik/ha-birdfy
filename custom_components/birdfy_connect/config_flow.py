@@ -33,6 +33,7 @@ from homeassistant.helpers.selector import (
 
 from .api import BirdfyApi, BirdfyAuthError, BirdfyError, hash_password
 from .const import (
+    CONF_HISTORY_DAYS,
     CONF_PASSWORD_HASH,
     CONF_SCAN_INTERVAL,
     CONF_SPECIES_LANGUAGE,
@@ -48,6 +49,29 @@ _LOGGER = logging.getLogger(__name__)
 
 PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
+
+
+HISTORY_CHOICES = ["0", "7", "14", "30", "all"]
+
+
+def _history_choice(days: int) -> str:
+    """Option value for a stored import range; -1 means all available visits.
+
+    Birdfy serves about a month of events, so a longer stored range (from an
+    earlier choice list) is shown as all available visits.
+    """
+    if days == -1 or days > 30:
+        return "all"
+    return str(days) if str(days) in HISTORY_CHOICES else "0"
+
+
+def _history_days(choice: str | None) -> int:
+    if choice == "all":
+        return -1
+    try:
+        return int(choice or 0)
+    except ValueError:
+        return 0
 
 class BirdfyConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Birdfy."""
@@ -160,6 +184,9 @@ class BirdfyOptionsFlow(OptionsFlow):
                 data={
                     CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
                     CONF_SPECIES_LANGUAGE: user_input[CONF_SPECIES_LANGUAGE],
+                    CONF_HISTORY_DAYS: _history_days(user_input.get(
+                        CONF_HISTORY_DAYS, _history_choice(self.config_entry.options.get(CONF_HISTORY_DAYS, 0))
+                    )),
                 }
             )
         current = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -188,6 +215,13 @@ class BirdfyOptionsFlow(OptionsFlow):
                 vol.Required(CONF_SPECIES_LANGUAGE, default=language): SelectSelector(
                     SelectSelectorConfig(
                         options=languages,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_HISTORY_DAYS, default=_history_choice(self.config_entry.options.get(CONF_HISTORY_DAYS, 0))): SelectSelector(
+                    SelectSelectorConfig(
+                        options=HISTORY_CHOICES,
+                        translation_key="history_days",
                         mode=SelectSelectorMode.DROPDOWN,
                     )
                 ),

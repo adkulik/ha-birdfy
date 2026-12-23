@@ -23,6 +23,7 @@ from .api import (
     StatusRouteAttempt,
 )
 from .const import (
+    CONF_HISTORY_DAYS,
     CONF_SCAN_INTERVAL,
     CONF_SPECIES_LANGUAGE,
     DEFAULT_SCAN_INTERVAL,
@@ -31,6 +32,7 @@ from .const import (
     EVENT_FETCH_LIMIT,
     STATUS_REFRESH_INTERVAL,
 )
+from .history import VisitHistory
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -112,6 +114,7 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         self.states: dict[str, BirdfyDeviceState] = {}
         self._devices_fetched_at = None
         self.available_languages: dict[str, str] = {}
+        self.history = VisitHistory(hass, entry.entry_id, int(entry.options.get(CONF_HISTORY_DAYS, 0)))
 
     @property
     def language(self) -> str:
@@ -142,10 +145,14 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
             _LOGGER.warning("No Birdfy camera found on this account")
 
     async def _async_update_data(self) -> dict[str, BirdfyDeviceState]:
+        if not self.last_update_success:
+            # The last poll failed: find visits that fell outside the recent window.
+            self.history.request_catch_up()
         try:
             await self._async_refresh_devices()
             for state in self.states.values():
                 await self._async_update_device(state)
+            await self.history.async_save()
         except BirdfyAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except BirdfyError as err:
@@ -170,6 +177,7 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
 
     async def _async_update_device(self, state: BirdfyDeviceState) -> None:
         events = await self._async_get_events(state)
+        await self.history.async_update(self.api, state.device.serial, events)
         state.recent_events = events
         visits = [e for e in events if e.is_bird]
 

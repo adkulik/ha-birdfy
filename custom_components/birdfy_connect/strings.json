@@ -35,8 +35,20 @@
         "title": "Birdfy options",
         "data": {
           "scan_interval": "Check for new visits every",
-          "species_language": "Language of species names"
+          "species_language": "Language of species names",
+          "history_days": "Import earlier visits"
         }
+      }
+    }
+  },
+  "selector": {
+    "history_days": {
+      "options": {
+        "0": "Start recording now",
+        "7": "7 days",
+        "14": "14 days",
+        "30": "30 days",
+        "all": "All available visits"
       }
     }
   },
@@ -59,6 +71,10 @@
       },
       "last_visit": {
         "name": "Last visit"
+      },
+      "total_visits": {
+        "name": "Total visits",
+        "unit_of_measurement": "visits"
       },
       "visits_today": {
         "name": "Visits today",

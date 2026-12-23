@@ -36,6 +36,7 @@ class BirdfySensorDescription(SensorEntityDescription):
     attrs_fn: Callable[[BirdfyDeviceState, str], dict[str, Any] | None] = lambda s, lang: None
     daily: bool = False
     status: bool = False  # needs the camera status (AWS IoT shadow)
+    history: bool = False
 
 
 def _last_time(state: BirdfyDeviceState) -> datetime | None:
@@ -65,6 +66,12 @@ SENSORS: tuple[BirdfySensorDescription, ...] = (
         value_fn=lambda s, lang: s.visits_today,
         attrs_fn=lambda s, lang: {"species": s.species_today(lang)},
         daily=True,
+    ),
+    BirdfySensorDescription(
+        key="total_visits",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda s, lang: None,
+        history=True,
     ),
     BirdfySensorDescription(
         key="motion_events_today",
@@ -121,7 +128,7 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     async_add_entities(
-        BirdfySensor(coordinator, serial, description)
+        (BirdfyHistorySensor if description.history else BirdfySensor)(coordinator, serial, description)
         for serial, state in coordinator.states.items()
         for description in SENSORS
         if not description.status or state.device.has_status
@@ -145,10 +152,14 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
+        if self.entity_description.history:
+            return self.coordinator.history.total(self._serial)
         return self.entity_description.value_fn(self.state_data, self.coordinator.language)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.history:
+            return self.coordinator.history.summary(self._serial, self.coordinator.language)
         return self.entity_description.attrs_fn(self.state_data, self.coordinator.language)
 
     @property
@@ -156,3 +167,11 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
         if not self.entity_description.daily:
             return None
         return dt_util.start_of_local_day()
+
+
+class BirdfyHistorySensor(BirdfySensor):
+    """Long-term visit total; its large derived attributes stay out of the recorder."""
+
+    _unrecorded_attributes = frozenset(
+        {"species", "first_seen", "last_seen", "visits_by_day", "visits_by_month", "visits_by_hour"}
+    )

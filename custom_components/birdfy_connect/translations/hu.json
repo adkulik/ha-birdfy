@@ -35,8 +35,20 @@
         "title": "Birdfy beállítások",
         "data": {
           "scan_interval": "Új látogatások ellenőrzése ennyi időnként",
-          "species_language": "Madárfajok nyelve"
+          "species_language": "Madárfajok nyelve",
+          "history_days": "Korábbi látogatások importálása"
         }
+      }
+    }
+  },
+  "selector": {
+    "history_days": {
+      "options": {
+        "0": "Kezdés most",
+        "7": "7 nap",
+        "14": "14 nap",
+        "30": "30 nap",
+        "all": "Minden elérhető látogatás"
       }
     }
   },
@@ -59,6 +71,10 @@
       },
       "last_visit": {
         "name": "Utolsó látogatás"
+      },
+      "total_visits": {
+        "name": "Összes látogatás",
+        "unit_of_measurement": "látogatás"
       },
       "visits_today": {
         "name": "Mai látogatások",
