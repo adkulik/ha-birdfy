@@ -71,6 +71,17 @@ async def test_config_flow(hass):
         assert result["data"][CONF_PASSWORD_HASH] == hash_password("titok")
         assert "titok" not in str(result["data"])
         assert CONF_PASSWORD not in result["data"]
+        assert result["options"] == {"history_days": 0}
+        # The import range can also be chosen during setup.
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+        with (
+            patch("custom_components.birdfy_connect.async_setup_entry", return_value=True),
+            patch("custom_components.birdfy_connect.api.BirdfyApi.user_id", "43"),
+        ):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_EMAIL: "c@d.hu", CONF_PASSWORD: "titok", "history_days": "all"}
+            )
+        assert result["options"] == {"history_days": -1}
     finally:
         for p in patches:
             p.stop()

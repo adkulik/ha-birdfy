@@ -2,7 +2,8 @@
   "domain": "birdfy_connect",
   "name": "Birdfy",
   "after_dependencies": [
-    "frontend"
+    "frontend",
+    "recorder"
   ],
   "categories": [
     "security_safety.cameras",
