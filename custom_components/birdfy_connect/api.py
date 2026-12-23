@@ -107,6 +107,9 @@ VICOHOME_TICKET_FIELDS = (
 )
 
 
+# The region in an AWS IoT address: <prefix>-ats.iot.<region>.amazonaws.com
+_IOT_HOST_RE = re.compile(r"(\.iot\.)([a-z0-9-]+)(\.amazonaws\.com)")
+
 # Kinds of AWS keys: for the camera's owner and for an account it is shared with.
 STS_OWNER = 1
 STS_SHARED = 2
@@ -307,12 +310,27 @@ class BirdfyDevice:
 
     @property
     def iot_endpoint(self) -> str | None:
+        """The camera's AWS IoT host, in the region the camera is really in.
+
+        Birdfy sometimes lists an address in another region than iotRegion
+        (#51); AWS refuses such requests, and iotRegion is the right one.
+        """
         value = self.raw.get("iotEndpoint")
-        return str(value) if value else None
+        if not value:
+            return None
+        host = str(value)
+        region = self.raw.get("iotRegion")
+        if isinstance(region, str) and re.fullmatch(r"[a-z0-9-]+", region):
+            host = _IOT_HOST_RE.sub(rf"\g<1>{region}\g<3>", host)
+        return host
 
     @property
     def iot_region(self) -> str:
-        return str(self.raw.get("iotRegion") or self.raw.get("region") or DEFAULT_REGION)
+        region = self.raw.get("iotRegion")
+        if region:
+            return str(region)
+        match = _IOT_HOST_RE.search(str(self.raw.get("iotEndpoint") or ""))
+        return match[2] if match else str(self.raw.get("region") or DEFAULT_REGION)
 
     @property
     def device_region(self) -> str | None:

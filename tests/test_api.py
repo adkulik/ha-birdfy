@@ -523,3 +523,17 @@ async def test_owner_refused_and_no_shared_keys(fake):
         assert owner["category"] == "http_error" and owner["http_status"] == 403
         assert shared["category"] == "credentials" and shared["http_status"] == 400
         assert shared["detail"] == "HTTP 400 from Birdfy API: No Device Exist"
+
+
+def test_iot_address_follows_the_camera_region():
+    host = "abc-ats.iot.{}.amazonaws.com"
+    # As in #51: the address and iotRegion disagree; iotRegion is right.
+    cam = _camera(host.format("us-west-1"), iotRegion="us-west-2", region="us-west-1")
+    assert (cam.iot_endpoint, cam.iot_region) == (host.format("us-west-2"), "us-west-2")
+    cam = _camera(host.format("eu-central-1"))
+    assert (cam.iot_endpoint, cam.iot_region) == (host.format("eu-central-1"), "eu-central-1")
+    # Without iotRegion, the address tells the region to sign for.
+    cam = _camera(host.format("us-west-2"), iotRegion=None, region="us-west-1")
+    assert (cam.iot_endpoint, cam.iot_region) == (host.format("us-west-2"), "us-west-2")
+    assert _camera("127.0.0.1:8080", iotRegion="us-west-2").iot_endpoint == "127.0.0.1:8080"
+    assert _camera(None).iot_endpoint is None
