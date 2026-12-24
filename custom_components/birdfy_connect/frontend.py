@@ -150,13 +150,14 @@ def _history_cameras(
     unknown.
     """
     devices = dr.async_get(hass)
-    coordinators = [entry.runtime_data for entry in hass.config_entries.async_loaded_entries(DOMAIN)]
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    coordinators = [entry.runtime_data for entry in entries]
     cameras: dict[str, tuple[Any, str]] = {}
 
     registered = {
         value: device
-        for coordinator in coordinators
-        for device in dr.async_entries_for_config_entry(devices, coordinator.config_entry.entry_id)
+        for entry in entries
+        for device in dr.async_entries_for_config_entry(devices, entry.entry_id)
         for domain, value in device.identifiers
         if domain == DOMAIN
     }
