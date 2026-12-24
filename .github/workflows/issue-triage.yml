@@ -68,6 +68,8 @@ jobs:
                   "Content-Type": "application/json",
                   Accept: "application/vnd.github+json",
                 },
+                // Well inside the job's time limit, so that a stalled request ends in the warning below.
+                signal: AbortSignal.timeout(90_000),
                 body: JSON.stringify({
                   model: process.env.MODEL,
                   temperature: 0.2,
@@ -100,20 +102,26 @@ jobs:
                 });
               }
 
-              const clean = (text, limit) => (typeof text === "string" ? text : "")
-                .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "")
-                .replace(/\bwww\.\S+/gi, "")
-                .replace(/[@#<>\[\]`!|]/g, "")
-                .replace(/\s+/g, " ")
-                .trim()
-                .slice(0, limit);
+              // Markup characters go first, so that taking them out cannot piece a
+              // link together; then links, until a pass finds none.
+              const clean = (text, limit) => {
+                let out = (typeof text === "string" ? text : "").replace(/[@#<>\[\]`!|\\]/g, "");
+                let before;
+                do {
+                  before = out;
+                  out = out
+                    .replace(/[a-z][a-z0-9+.-]*:\/\/\S*/gi, "")
+                    .replace(/www\.\S*/gi, "");
+                } while (out !== before);
+                return out.replace(/\s+/g, " ").trim().slice(0, limit);
+              };
               const summary = clean(answer.summary, 500);
               const missing = (Array.isArray(answer.missing) ? answer.missing : [])
                 .map((item) => clean(item, 200))
                 .filter(Boolean)
                 .slice(0, 4);
 
-              // The maintainer's own issues get labels only.
+              // Issues from people who maintain the repository get labels only.
               const own = ["OWNER", "MEMBER", "COLLABORATOR"].includes(issue.author_association);
               const comment = !own && Boolean(summary || missing.length);
               if (comment) {
