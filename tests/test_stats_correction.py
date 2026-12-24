@@ -85,6 +85,8 @@ async def test_import_counts_only_the_earlier_visits_it_adds(hass, freezer):
                            at(t0 + 15 * MINUTE, "late")])
     # A live visit in the same poll the import starts is a real new visit too.
     await history.async_update(pages, "camera", [at(t0 + 19 * MINUTE, "live2")])
+    # Without a cursor, reading the oldest moment again to finish takes one more poll.
+    await history.async_update(pages, "camera", [])
     assert history.total("camera") == 7
     [correction] = history.corrections("camera")
     assert correction["amount"] == 3
@@ -105,7 +107,10 @@ async def test_import_chosen_during_setup_queues_no_correction(hass, freezer):
     freezer.move_to(t0)
     history = VisitHistory(hass, "entry", 30)
     await history.async_load()
-    await history.async_update(api([at(t0 - timedelta(days=i + 1), f"old{i}") for i in range(5)]), "camera", [])
+    pages = api([at(t0 - timedelta(days=i + 1), f"old{i}") for i in range(5)])
+    await history.async_update(pages, "camera", [])
+    # Without a cursor, reading the oldest moment again to finish takes one more poll.
+    await history.async_update(pages, "camera", [])
     assert history.total("camera") == 5
     assert history.corrections("camera") == []
 
@@ -115,7 +120,10 @@ async def test_catch_ups_and_imports_from_0_14_0_need_no_correction(hass, freeze
     history = await _existing_camera(hass, freezer, t0)
     freezer.move_to(t0 + 10 * MINUTE)
     history.request_catch_up()
-    await history.async_update(api([at(t0 + 5 * MINUTE, "missed")]), "camera", [])
+    caught = api([at(t0 + 5 * MINUTE, "missed")])
+    await history.async_update(caught, "camera", [])
+    await history.async_update(caught, "camera", [])
+    assert "pending" not in history._data["cameras"]["camera"]
     assert history.total("camera") == 1
     assert history.corrections("camera") == []
     # An import started by 0.14.0 never counted what it added, so it is left alone.
@@ -123,7 +131,10 @@ async def test_catch_ups_and_imports_from_0_14_0_need_no_correction(hass, freeze
     history._data["cameras"]["camera"]["days"] = -1
     history._data["cameras"]["camera"]["pending"] = {
         "start_ms": None, "end_ms": int((t0 + 10 * MINUTE).timestamp() * 1000), "cursor": None, "import": True}
-    await history.async_update(api([at(t0 - timedelta(days=1), "old")]), "camera", [])
+    pages = api([at(t0 - timedelta(days=1), "old")])
+    await history.async_update(pages, "camera", [])
+    # Without a cursor, reading the oldest moment again to finish takes one more poll.
+    await history.async_update(pages, "camera", [])
     assert history.total("camera") == 2
     assert history.corrections("camera") == []
 
@@ -493,8 +504,10 @@ async def _sensor(hass, freezer, imported):
     history = await _existing_camera(hass, freezer, t0)
     freezer.move_to(t0 + MINUTE)
     history.days = 30
-    await history.async_update(api([at(t0 - timedelta(days=1, minutes=i), f"old{i}") for i in range(imported)]),
-                               "camera", [])
+    pages = api([at(t0 - timedelta(days=1, minutes=i), f"old{i}") for i in range(imported)])
+    await history.async_update(pages, "camera", [])
+    # Without a cursor, reading the oldest moment again to finish takes one more poll.
+    await history.async_update(pages, "camera", [])
     entry = MockConfigEntry(domain="birdfy_connect")
     entry.add_to_hass(hass)
     sensor = BirdfyHistorySensor.__new__(BirdfyHistorySensor)

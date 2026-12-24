@@ -152,11 +152,13 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
             await self._async_refresh_devices()
             for state in self.states.values():
                 await self._async_update_device(state)
-            await self.history.async_save()
         except BirdfyAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except BirdfyError as err:
             raise UpdateFailed(str(err)) from err
+        finally:
+            # Keep what the cameras before a failing one recorded.
+            await self.history.async_save()
         return self.states
 
     async def _async_get_events(self, state: BirdfyDeviceState) -> list[BirdfyEvent]:
