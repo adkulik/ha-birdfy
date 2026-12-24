@@ -153,9 +153,17 @@ def _history_cameras(
     coordinators = [entry.runtime_data for entry in hass.config_entries.async_loaded_entries(DOMAIN)]
     cameras: dict[str, tuple[Any, str]] = {}
 
+    registered = {
+        value: device
+        for coordinator in coordinators
+        for device in dr.async_entries_for_config_entry(devices, coordinator.config_entry.entry_id)
+        for domain, value in device.identifiers
+        if domain == DOMAIN
+    }
+
     def name(one: str, fallback: str | None) -> str:
         # A name given in Home Assistant wins, as on the dashboard.
-        device = devices.async_get_device(identifiers={(DOMAIN, one)})
+        device = registered.get(one)
         return (device and (device.name_by_user or device.name)) or fallback or one
 
     for coordinator in coordinators:
