@@ -146,6 +146,61 @@ to a fresh Birdfy link, so nothing is stored. The slideshow pauses while the
 page is hidden and picks up new visits every minute. It covers the visits in
 the latest poll (the last 100 motion events), which is plenty for a normal day.
 
+## Recap card (visit statistics)
+
+The **Birdfy recap card** shows the visit history: visits, species and days
+with visits for a period, the species seen for the first time, today's
+visits, visits by time of day (with the busiest hour), and a species
+breakdown. Pickers on the card switch the period (today,
+yesterday, this week, this month, last month, this year, all history, or any
+earlier month or year) and, with more than one camera, between one camera and
+all cameras together. Imported earlier visits are included.
+
+Add it from the dashboard's **Add card** list (search for *Birdfy*); every
+option is in the visual editor. In YAML:
+
+```yaml
+type: custom:birdfy-recap-card
+# entity: camera.feeder_live_view  # one camera; leave out for all cameras
+# period: this_month               # the period it opens with: today, yesterday,
+#                                  # this_week, this_month, last_month, this_year,
+#                                  # all, a month ("2026-11") or a year ("2026")
+# stats_layout: row                # row or column
+# show_today: true
+# show_species: true
+# show_new_species: true
+# show_hours: true
+# title: Bird visits
+```
+
+A species counts as **new** in a period when the saved history first saw it
+there. Nothing is marked new in the period the history starts in, since what
+came before is unknown, so importing earlier visits makes this more useful.
+The card's labels follow the language of your Home Assistant profile
+(English, German and Hungarian; other languages show English) and its first
+day of the week. Species names follow the integration's species language, as
+in the sensors: a single camera uses its own account's setting, and all
+cameras together use the first account's. Cameras removed from the Birdfy
+account keep their saved history and still count towards all cameras.
+
+## Life list card (every species seen)
+
+The **Birdfy life list card** lists every species the saved history has seen,
+numbered in the order they first appeared (the numbers show when it is
+sorted in the order seen), with each one's number of visits
+and its first and last sighting. A picker sorts it by newest species, in the
+order seen (from #1), most recently seen, most visits or name, and, with more than one camera, switches
+between one camera and all cameras together. Add it from the **Add card**
+list like the recap card; every option is in the visual editor. In YAML:
+
+```yaml
+type: custom:birdfy-life-list-card
+# entity: camera.feeder_live_view  # one camera; leave out for all cameras
+# sort: newest                     # newest, first (from #1), recent, count or name
+# show_dates: true                 # first and last sighting
+# title: Species life list
+```
+
 ## Species names
 
 Birdfy names the species in English. The integration translates them with the

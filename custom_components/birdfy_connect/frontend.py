@@ -1,9 +1,13 @@
-"""Frontend: the Birdfy live card and the websocket command it uses.
+"""Frontend: the Birdfy cards and the websocket commands they use.
 
-The card (custom:birdfy-live-card) plays a Birdfy camera live. Cameras that
-Birdfy routes through its relay are played by Home Assistant's own camera
+The live card (custom:birdfy-live-card) plays a Birdfy camera live. Cameras
+that Birdfy routes through its relay are played by Home Assistant's own camera
 stream; cameras that stream over Agora (e.g. the original Feeder) are played
 in the browser with the Agora Web SDK, like the Birdfy web app does.
+
+The recap card (custom:birdfy-recap-card) shows the visit history of one or
+all cameras for a chosen period, and the life list card
+(custom:birdfy-life-list-card) every species the history has seen.
 """
 
 from __future__ import annotations
@@ -18,13 +22,17 @@ from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, add_extra_j
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .api import BirdfyError
 from .const import DOMAIN
+from .recap import build_life_list, build_recap
 
 CARD_URL = f"/{DOMAIN}/birdfy-live-card.js"
 CARD_FILE = Path(__file__).parent / "frontend" / "birdfy-live-card.js"
+HISTORY_CARDS_URL = f"/{DOMAIN}/birdfy-history-cards.js"
+HISTORY_CARDS_FILE = Path(__file__).parent / "frontend" / "birdfy-history-cards.js"
 _SETUP_KEY = f"{DOMAIN}_frontend"
 
 
@@ -34,12 +42,18 @@ async def async_setup_frontend(hass: HomeAssistant, version: str) -> None:
         return
     hass.data[_SETUP_KEY] = True
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(CARD_URL, str(CARD_FILE), cache_headers=False)]
+        [
+            StaticPathConfig(CARD_URL, str(CARD_FILE), cache_headers=False),
+            StaticPathConfig(HISTORY_CARDS_URL, str(HISTORY_CARDS_FILE), cache_headers=False),
+        ]
     )
     if DATA_EXTRA_MODULE_URL in hass.data:  # the frontend is loaded (not in some test setups)
         add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+        add_extra_js_url(hass, f"{HISTORY_CARDS_URL}?v={version}")
     websocket_api.async_register_command(hass, ws_live_session)
     websocket_api.async_register_command(hass, ws_visits)
+    websocket_api.async_register_command(hass, ws_recap)
+    websocket_api.async_register_command(hass, ws_life_list)
 
 
 def _camera_entity(hass: HomeAssistant, entity_id: str) -> Any:
@@ -114,4 +128,129 @@ async def ws_visits(
     connection.send_result(
         msg["id"],
         {"serial": state.device.serial, "photo_path": f"/api/{DOMAIN}/photo/{state.device.serial}/", "visits": visits},
+    )
+
+
+def _serial_of(hass: HomeAssistant, entity_id: str) -> str | None:
+    """The camera serial behind any Birdfy entity, through its device."""
+    entity = er.async_get(hass).async_get(entity_id)
+    device = dr.async_get(hass).async_get(entity.device_id) if entity and entity.device_id else None
+    if entity is None or entity.platform != DOMAIN or device is None:
+        return None
+    return next((value for domain, value in device.identifiers if domain == DOMAIN), None)
+
+
+def _history_cameras(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> tuple[dict[str, tuple[Any, str]], str | None, list[str], str] | None:
+    """The cameras a history card asks for: one (by entity or serial) or all.
+
+    Cameras that are no longer on the account keep their history, named from
+    the device registry. Sends the error and returns None when the camera is
+    unknown.
+    """
+    devices = dr.async_get(hass)
+    coordinators = [entry.runtime_data for entry in hass.config_entries.async_loaded_entries(DOMAIN)]
+    cameras: dict[str, tuple[Any, str]] = {}
+
+    def name(one: str, fallback: str | None) -> str:
+        # A name given in Home Assistant wins, as on the dashboard.
+        device = devices.async_get_device(identifiers={(DOMAIN, one)})
+        return (device and (device.name_by_user or device.name)) or fallback or one
+
+    for coordinator in coordinators:
+        for one, state in coordinator.states.items():
+            cameras[one] = (coordinator, name(one, state.device.name))
+    for coordinator in coordinators:
+        for one in coordinator.history.serials():
+            if one not in cameras:
+                cameras[one] = (coordinator, name(one, None))
+    serial = msg.get("serial")
+    if "entity_id" in msg and serial is None:
+        serial = _serial_of(hass, msg["entity_id"])
+        if serial is None:
+            connection.send_error(msg["id"], "not_found", "Not a Birdfy entity")
+            return None
+    if serial is not None and serial not in cameras:
+        connection.send_error(msg["id"], "not_found", "Unknown Birdfy camera")
+        return None
+    chosen = [serial] if serial is not None else list(cameras)
+    # Species names follow the chosen camera's account; all cameras together
+    # use the first account's language, so every name is in one language.
+    if serial is not None:
+        language = cameras[serial][0].language
+    else:
+        language = coordinators[0].language if coordinators else "en"
+    return cameras, serial, chosen, language
+
+
+def _camera_list(cameras: dict[str, tuple[Any, str]]) -> list[dict[str, str]]:
+    return sorted(
+        ({"serial": one, "name": name} for one, (_, name) in cameras.items()),
+        key=lambda camera: str(camera["name"]).casefold(),
+    )
+
+
+def _history_visits(cameras: dict[str, tuple[Any, str]], chosen: list[str]) -> list[dict[str, Any]]:
+    """A snapshot of the chosen cameras' visits, safe to read off the event loop.
+
+    Stored visits are replaced, never changed in place, so a shallow copy is enough.
+    """
+    return [visit for one in chosen for visit in cameras[one][0].history.visits(one)]
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/recap",
+        vol.Optional("entity_id"): str,
+        vol.Optional("serial"): str,
+        vol.Optional("period", default="this_month"): vol.Coerce(str),
+        vol.Optional("first_weekday", default=0): vol.All(int, vol.Range(min=0, max=6)),
+    }
+)
+@websocket_api.async_response
+async def ws_recap(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Visit totals and species of a period, for one camera or all cameras together."""
+    if (found := _history_cameras(hass, connection, msg)) is None:
+        return
+    cameras, serial, chosen, language = found
+    visits = _history_visits(cameras, chosen)
+    importing = any(cameras[one][0].history.importing(one) for one in chosen)
+    try:
+        # A long history takes a moment to count: keep it off the event loop.
+        recap = await hass.async_add_executor_job(
+            build_recap, visits, language, msg["period"], msg["first_weekday"]
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_period", str(err))
+        return
+    recap["serial"] = serial
+    recap["importing"] = importing
+    recap["cameras"] = _camera_list(cameras)
+    connection.send_result(msg["id"], recap)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/life_list",
+        vol.Optional("entity_id"): str,
+        vol.Optional("serial"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_life_list(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Every species seen, with visits and first and last sighting, for one camera or all."""
+    if (found := _history_cameras(hass, connection, msg)) is None:
+        return
+    cameras, serial, chosen, language = found
+    visits = _history_visits(cameras, chosen)
+    importing = any(cameras[one][0].history.importing(one) for one in chosen)
+    species = await hass.async_add_executor_job(build_life_list, visits, language)
+    connection.send_result(
+        msg["id"],
+        {"serial": serial, "species": species, "importing": importing, "cameras": _camera_list(cameras)},
     )
