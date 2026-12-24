@@ -254,7 +254,7 @@ async def test_recap_ws_and_card_file(hass, hass_ws_client, hass_client):
         loaded = hass.config_entries.async_loaded_entries(DOMAIN)
         with patch.object(
             hass.config_entries, "async_loaded_entries",
-            return_value=[*loaded, SimpleNamespace(runtime_data=account)],
+            return_value=[*loaded, SimpleNamespace(runtime_data=account, entry_id="second")],
         ):
             assert (await call(serial="SN9", period="all"))["result"]["species"] == {"Széncinege": 1}
             assert (await life(serial="SN9"))["result"]["species"][0]["species"] == "Széncinege"

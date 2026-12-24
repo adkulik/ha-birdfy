@@ -23,5 +23,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/adkulik/ha-birdfy/issues",
   "requirements": [],
-  "version": "0.15.0"
+  "version": "0.15.1"
 }
