@@ -278,6 +278,18 @@ class VisitHistory:
             _LOGGER.exception("Could not save the visit history")
             self._dirty = True
 
+    def serials(self) -> list[str]:
+        """Every camera with stored history, including cameras no longer on the account."""
+        return list(self._data["cameras"])
+
+    def visits(self, serial: str) -> list[dict[str, Any]]:
+        """The stored visits of a camera: timestamp and species labels as reported."""
+        return list(self._data["cameras"].get(serial, {}).get("events", {}).values())
+
+    def importing(self, serial: str) -> bool:
+        """True while an import range is still being read (not a routine catch-up)."""
+        return bool((self._data["cameras"].get(serial, {}).get("pending") or {}).get("import"))
+
     def total(self, serial: str) -> int | None:
         """Visit count, or None while an import range is still being read."""
         camera = self._data["cameras"].get(serial, {})
