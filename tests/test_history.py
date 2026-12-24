@@ -336,7 +336,7 @@ async def test_removing_the_entry_deletes_only_its_history(hass):
 
     with patch.object(Store, "async_remove", remove):
         await async_remove_history(hass, "entry")
-    assert removed == ["birdfy_connect.history.entry"]
+    assert removed == ["birdfy_connect.history.entry", "birdfy_connect.history.entry.unreadable"]
 
 
 class Pages:
@@ -591,6 +591,10 @@ async def test_stored_files_of_an_unexpected_shape_do_not_stop_the_setup(hass, h
     history.request_catch_up()
     await history.async_update(AsyncMock(), "camera", [event("a", dt_util.utcnow().timestamp() + 1, ["Wren"])])
     assert history.total("camera") == 1
+    await history.async_save()
+    # The new history replaced the file, but what was in it is kept.
+    assert hass_storage["birdfy_connect.history.entry"]["data"]["cameras"]["camera"]["events"]
+    assert hass_storage["birdfy_connect.history.entry.unreadable"]["data"] == stored
 
 
 async def test_a_failing_camera_does_not_lose_the_others_visits(hass):

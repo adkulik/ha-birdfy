@@ -42,9 +42,14 @@ def _store_key(entry_id: str) -> str:
     return f"{DOMAIN}.history.{entry_id}"
 
 
+def _backup_key(entry_id: str) -> str:
+    return f"{_store_key(entry_id)}.unreadable"
+
+
 async def async_remove_history(hass, entry_id: str) -> None:
     """Delete the stored history of a removed config entry (never the companion's)."""
     await Store(hass, 1, _store_key(entry_id)).async_remove()
+    await Store(hass, 1, _backup_key(entry_id)).async_remove()
 
 
 class VisitHistory:
@@ -52,6 +57,7 @@ class VisitHistory:
 
     def __init__(self, hass, entry_id: str, days: int) -> None:
         self._store = Store(hass, 1, _store_key(entry_id))
+        self._backup_store = Store(hass, 1, _backup_key(entry_id))
         self._legacy_store = Store(hass, 1, "birdfy_archive.history")
         self.days = days
         self._data: dict[str, Any] = {"cameras": {}}
@@ -70,7 +76,12 @@ class VisitHistory:
         if isinstance(stored, dict) and isinstance(stored.get("cameras"), dict):
             self._data = stored
         elif stored is not None:
-            _LOGGER.warning("Ignoring the stored visit history: it has an unexpected format")
+            # The next save replaces the file, so keep a copy: Birdfy only has recent visits.
+            await self._backup_store.async_save(stored)
+            _LOGGER.warning(
+                "Ignoring the stored visit history: it has an unexpected format. A copy was kept in .storage/%s",
+                self._backup_store.key,
+            )
         legacy = await self._legacy_store.async_load()
         if isinstance(legacy, dict) and isinstance(legacy.get("events"), dict):
             self._legacy = legacy["events"]
