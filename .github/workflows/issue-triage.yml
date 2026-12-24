@@ -89,7 +89,8 @@ jobs:
               const answer = JSON.parse((await response.json()).choices[0].message.content);
 
               // The answer is shaped by a stranger's text, so nothing in it is trusted:
-              // labels must exist already, and the comment carries no links or mentions.
+              // labels must exist already, and the comment carries no outside links or mentions.
+              // (GitHub may still link a reference to an issue or commit of this repository.)
               const known = new Map(labels.map((l) => [l.name.toLowerCase(), l.name]));
               const chosen = [...new Set(
                 (Array.isArray(answer.labels) ? answer.labels : [])
@@ -102,10 +103,10 @@ jobs:
                 });
               }
 
-              // Markup characters go first, so that taking them out cannot piece a
+              // The text is cut before it is scanned. Markup characters go first, so that taking them out cannot piece a
               // link together; then links, until a pass finds none.
               const clean = (text, limit) => {
-                let out = (typeof text === "string" ? text : "").replace(/[@#<>\[\]`!|\\]/g, "");
+                let out = (typeof text === "string" ? text : "").slice(0, 4 * limit).replace(/[@#&<>\[\]`!|\\]/g, "");
                 let before;
                 do {
                   before = out;
