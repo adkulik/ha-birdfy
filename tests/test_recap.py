@@ -79,6 +79,7 @@ async def test_recap_counts_and_new_species(hass):
     assert month["visits"] == 4  # an unidentified visit still counts
     assert month["species"] == {"Robin": 2, "Great Tit": 1, "Wren": 1}
     assert month["species_count"] == 3
+    assert month["unidentified_visits"] == 1
     assert month["active_days"] == 3
     assert month["hours"] == [0] * 8 + [1, 3] + [0] * 14  # local hours of December's visits
     assert month["new_species"] == ["Robin", "Wren"]  # in order of first sighting

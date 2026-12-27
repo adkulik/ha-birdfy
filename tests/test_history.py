@@ -613,3 +613,26 @@ async def test_a_failing_camera_does_not_lose_the_others_visits(hass):
     with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
     coordinator.history.async_save.assert_awaited_once()
+
+
+async def test_unidentified_visits_and_import_progress(hass):
+    now = dt_util.utcnow().timestamp()
+    api = AsyncMock()
+    api.async_get_event_page.side_effect = [
+        ([event("a", now - 3600, ["Wren"]), event("b", now - 7200, ["unknown"])], {"page": 2}),
+        BirdfyError("down"),
+    ]
+    history = VisitHistory(hass, "entry", 7)
+    await history.async_load()
+    await history.async_update(api, "camera", [])
+    running = history.summary("camera", "en")
+    assert history.total("camera") is None
+    assert running["saved_visits"] == 2
+    assert dt_util.parse_datetime(running["import_started"]).timestamp() == pytest.approx(now, abs=60)
+    assert running["unidentified_visits"] == 1
+    assert running["species"] == {"Wren": 1}
+    history._retry_after.clear()
+    api.async_get_event_page.side_effect = [([], None)]
+    await history.async_update(api, "camera", [])
+    assert history.total("camera") == 2
+    assert history.summary("camera", "en")["import_started"] is None

@@ -74,11 +74,17 @@ subtracts the imported visits from the recorded sum, once, the same way as
 "Adjust sum" in Developer tools > Statistics. If the recorder is not in use or
 the correction fails, the visit count works as before and only the statistics
 keep the increase. The sensor's own daily and monthly totals are always on the
-right dates. The `recording_since` and
-`earliest_saved_visit` attributes describe the actual history coverage.
+right dates.
+
+Two attributes describe what the history covers: `recording_since` is when the
+integration started counting on this Home Assistant, and `earliest_saved_visit`
+is the oldest visit in the history, which is earlier if you imported visits.
+While an import runs, `import_started` shows when it began and `saved_visits`
+how many visits are in the history so far, so you can see it is making progress.
 
 A visit counts once, including unidentified bird detections. Each identified
-species counts once per visit. Original labels are stored; the statistics
+species counts once per visit, and `unidentified_visits` counts the visits
+without an identified species. Original labels are stored; the statistics
 merge male/female labels, omit unidentified labels, and use the configured
 species language. The sensor exposes `species`, `first_seen`, `last_seen`,
 `visits_by_day` (this month and last month), `visits_by_month` (all months),

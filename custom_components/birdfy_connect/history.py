@@ -360,7 +360,12 @@ class VisitHistory:
             self._summaries[key] = self._summary(serial, language)
         summary = dict(self._summaries[key])
         camera = self._data["cameras"].get(serial, {})
-        summary["history_import_pending"] = bool(camera.get("pending"))
+        pending = camera.get("pending") or {}
+        summary["history_import_pending"] = bool(pending)
+        # While an import runs the total is unknown: show when it started and what it has so far.
+        importing = pending.get("import") and pending.get("since")
+        summary["import_started"] = dt_util.utc_from_timestamp(pending["since"]).isoformat() if importing else None
+        summary["saved_visits"] = len(camera.get("events", {}))
         return summary
 
     def _summary(self, serial: str, language: str) -> dict[str, Any]:
@@ -372,6 +377,7 @@ class VisitHistory:
         daily_from = (this_month - timedelta(days=1)).replace(day=1).isoformat()
         first, last = {}, {}
         earliest = None
+        unidentified = 0
         for visit in events.values():
             stamp = dt_util.utc_from_timestamp(visit["timestamp"])
             local = dt_util.as_local(stamp)
@@ -381,7 +387,10 @@ class VisitHistory:
             if day >= daily_from:
                 days[day] += 1
             hours[str(local.hour)] += 1
-            for name in _names(visit["species"], language):
+            names = _names(visit["species"], language)
+            if not names:
+                unidentified += 1
+            for name in names:
                 counts[name] += 1
                 first[name] = min(first.get(name, stamp), stamp)
                 last[name] = max(last.get(name, stamp), stamp)
@@ -389,6 +398,7 @@ class VisitHistory:
             "recording_since": camera.get("recording_since"),
             "earliest_saved_visit": earliest.isoformat() if earliest else None,
             "history_import_pending": bool(camera.get("pending")),
+            "unidentified_visits": unidentified,
             "species": dict(counts.most_common()),
             "first_seen": {name: stamp.isoformat() for name, stamp in first.items()},
             "last_seen": {name: stamp.isoformat() for name, stamp in last.items()},

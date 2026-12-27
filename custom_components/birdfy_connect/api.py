@@ -132,15 +132,24 @@ def _reason(data: Any) -> str:
     return f": {' '.join(text.split())[:240]}"
 
 
-def _swap_domain(url: str) -> str:
-    """Return the netvue.co twin of an nvts.co URL (others unchanged)."""
+def _swap_domain(url: str, source: str = PRIMARY_DOMAIN, target: str = FALLBACK_DOMAIN) -> str:
+    """Return the twin of a URL on the other domain (URLs elsewhere unchanged)."""
     parts = urlsplit(url)
     host = parts.hostname or ""
-    if not host.endswith(PRIMARY_DOMAIN):
+    if not host.endswith(source):
         return url
-    new_host = host[: -len(PRIMARY_DOMAIN)] + FALLBACK_DOMAIN
+    new_host = host[: -len(source)] + target
     netloc = parts.netloc.replace(host, new_host, 1)
     return urlunsplit(parts._replace(netloc=netloc))
+
+
+def _failure(err: Exception, url: str) -> str:
+    """What went wrong and at which host; never the path, which can hold a serial number."""
+    text = f"{type(err).__name__} at {urlsplit(url).hostname}"
+    if isinstance(err, aiohttp.ClientConnectorCertificateError):
+        cause = err.certificate_error
+        text += f" ({getattr(cause, 'verify_message', '') or type(cause).__name__})"
+    return text
 
 
 def _is_unreachable(err: Exception) -> bool:
@@ -886,7 +895,7 @@ class BirdfyApi:
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
                 if attempt == 1 and self._switch_to_fallback(err, url):
                     continue
-                raise BirdfyError(f"Login request failed: {type(err).__name__}") from err
+                raise BirdfyError(f"Login request failed: {_failure(err, url)}") from err
 
         if not isinstance(data, dict):
             raise BirdfyError(f"Unexpected login response (HTTP {status})")
@@ -939,12 +948,15 @@ class BirdfyApi:
         """Signed request; logs in first and retries once on an expired session.
 
         Also retries once on the netvue.co twin when an nvts.co host is unreachable.
+        Live view asks netvue.co first; if that can't be reached (blocked on the
+        network, for example), the same request goes to its nvts.co twin.
         """
         swapped = relogged = False
+        twin: str | None = None
         for _attempt in range(3):
             if self._token is None:
                 await self.async_login()
-            target = self._url(url)
+            target = twin or self._url(url)
             try:
                 headers = self._auth_headers()
                 if json_body is not None:
@@ -963,7 +975,14 @@ class BirdfyApi:
                 if not swapped and self._switch_to_fallback(err, target):
                     swapped = True
                     continue
-                raise BirdfyError(f"Request failed: {type(err).__name__}") from err
+                # Only when no connection was made, so nothing is started twice.
+                if not swapped and not self._fallback and isinstance(err, aiohttp.ClientConnectorError):
+                    twin = _swap_domain(target, FALLBACK_DOMAIN, PRIMARY_DOMAIN)
+                    if twin != target:
+                        _LOGGER.debug("Request failed: %s; trying the other domain", _failure(err, target))
+                        swapped = True
+                        continue
+                raise BirdfyError(f"Request failed: {_failure(err, target)}") from err
 
             if status == 401 and not relogged:
                 _LOGGER.debug("Birdfy session expired, logging in again")

@@ -93,6 +93,7 @@ def build_recap(
     days: set[date] = set()
     first_seen: dict[str, date] = {}
     hours = [0] * 24
+    unidentified = 0
     today_visits = 0
     today_species: set[str] = set()
     months: set[str] = set()
@@ -114,6 +115,7 @@ def build_recap(
             days.add(day)
             hours[moment.hour] += 1
             species.update(names)
+            unidentified += not names
 
     def new_between(first: date | None, after: date | None) -> list[str]:
         if first is None or earliest is None or earliest >= first:
@@ -131,6 +133,7 @@ def build_recap(
         "end": (end - timedelta(days=1)).isoformat() if end else None,
         "visits": count,
         "species_count": len(species),
+        "unidentified_visits": unidentified,
         "active_days": len(days),
         "species": dict(sorted(species.items(), key=lambda item: (-item[1], item[0]))),
         # Visits per local hour of the day, 0 to 23.
