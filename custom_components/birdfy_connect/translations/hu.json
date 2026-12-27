@@ -99,6 +99,12 @@
       },
       "wifi_signal": {
         "name": "Wi-Fi-jel"
+      },
+      "status_fetched": {
+        "name": "Állapot utoljára lekérve"
+      },
+      "camera_reported": {
+        "name": "Kamera utolsó jelentése"
       }
     },
     "image": {
@@ -123,6 +129,9 @@
       },
       "cloud_connection": {
         "name": "Felhőkapcsolat"
+      },
+      "status_outdated": {
+        "name": "Elavult állapot"
       }
     },
     "light": {

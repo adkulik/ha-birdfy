@@ -1,4 +1,4 @@
-"""Binary sensors: battery charging and low battery (from the camera status)."""
+"""Binary sensors: charging, low battery, cloud connection and an outdated camera status."""
 
 from __future__ import annotations
 
@@ -51,6 +51,11 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     async_add_entities(
+        BirdfyStatusOutdatedSensor(coordinator, serial, "status_outdated")
+        for serial, state in coordinator.states.items()
+        if state.device.has_status
+    )
+    async_add_entities(
         BirdfyBinarySensor(coordinator, serial, description)
         for serial, state in coordinator.states.items()
         if state.device.has_status
@@ -75,3 +80,14 @@ class BirdfyBinarySensor(BirdfyEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         status = self.state_data.status
         return self.entity_description.value_fn(status) if status else None
+
+
+class BirdfyStatusOutdatedSensor(BirdfyEntity, BinarySensorEntity):
+    """On when the other status entities show old values, because reading them keeps failing."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def is_on(self) -> bool:
+        return self.state_data.status_outdated

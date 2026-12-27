@@ -556,6 +556,33 @@ def _num(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _shadow_reported_at(shadow: dict[str, Any]) -> datetime | None:
+    """When the camera last sent its battery or Wi-Fi values.
+
+    AWS IoT keeps the time of the last update for every value in the shadow. Only
+    the camera's own measurements count: other parts can be written by the cloud.
+    """
+    metadata = shadow.get("metadata")
+    reported = metadata.get("reported") if isinstance(metadata, dict) else None
+    if not isinstance(reported, dict):
+        return None
+    stamps: list[float] = []
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            if (stamp := _num(node.get("timestamp"))) is not None:
+                stamps.append(stamp)
+            for value in node.values():
+                collect(value)
+
+    collect(reported.get("battery"))
+    collect(reported.get("netStatus"))
+    try:
+        return datetime.fromtimestamp(max(stamps), UTC) if stamps else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 @dataclass
 class BirdfyStatus:
     """Camera status from its AWS IoT shadow (state.reported)."""
@@ -568,6 +595,7 @@ class BirdfyStatus:
     wifi_signal: int | None = None  # dBm
     connected: bool | None = None
     light: bool | None = None
+    reported_at: datetime | None = None  # when the camera last sent battery or Wi-Fi data
 
     @classmethod
     def from_shadow(cls, shadow: dict[str, Any]) -> BirdfyStatus:
@@ -601,6 +629,7 @@ class BirdfyStatus:
             wifi_signal=int(rssi) if rssi is not None else None,
             connected=connected if isinstance(connected, bool) else None,
             light=reported.get("light") if isinstance(reported.get("light"), bool) else None,
+            reported_at=_shadow_reported_at(shadow),
         )
 
 
@@ -1756,7 +1785,9 @@ class BirdfyApi:
                 key
                 for key in ("batteryLevel", "isCharging", "signalStrength", "online")
                 if key in data
-            ],
+            ]
+            # Names only: shows whether this route says when the camera last reported.
+            + sorted(key for key in map(str, data) if re.search(r"time|date|last", key, re.I))[:20],
         )
 
     async def async_vicohome_ticket(self, device: BirdfyDevice) -> dict[str, Any]:

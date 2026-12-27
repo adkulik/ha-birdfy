@@ -793,6 +793,68 @@ async def test_status_attempt_and_success_timestamps(hass):
             x.stop()
 
 
+async def test_status_freshness_entities(hass):
+    from datetime import UTC, datetime
+
+    from custom_components.birdfy_connect.api import BirdfyError, StatusRouteAttempt
+
+    aws = BirdfyDevice(serial="AW1", name="Feeder", raw={
+        "serialNumber": "AW1", "deviceName": "Feeder", "groupId": "G1",
+        "iotEndpoint": "x-ats.iot.eu-central-1.amazonaws.com", "onIot": True})
+    vico = BirdfyDevice(serial="VI1", name="Bamboo", raw={
+        "serialNumber": "VI1", "deviceName": "Bamboo", "productCode": "O01", "addxSn": "AX2"})
+    failed = BirdfyError("rejected")
+    failed.status_route = "vicohome"
+    failed.status_attempts = [StatusRouteAttempt(
+        route="vicohome", region="eu-west-1", result="error", category="rejected", code=-2132)]
+    reported = datetime(2026, 12, 27, 9, 0, tzinfo=UTC)
+
+    async def read(device):
+        if device.serial == "VI1":
+            raise failed
+        return api_mod_status(battery=80, reported_at=reported)
+
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[aws, vico])),
+        patch(f"{p}.async_get_status", AsyncMock(side_effect=read)),
+    ]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="fresh", data={
+        CONF_EMAIL: "f@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    for x in patches:
+        x.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        fetched = hass.states.get("sensor.feeder_status_last_fetched")
+        assert dt_util.parse_datetime(fetched.state) is not None
+        assert fetched.attributes["last_result"] == "ok" and fetched.attributes["error"] is None
+        assert hass.states.get("sensor.feeder_camera_last_reported").state == reported.isoformat()
+        assert hass.states.get("binary_sensor.feeder_status_outdated").state == "off"
+
+        # Never read successfully: the reason is visible, and there is no made-up report time.
+        never = hass.states.get("sensor.bamboo_status_last_fetched")
+        assert never.state == "unknown"
+        assert (never.attributes["last_result"], never.attributes["error"]) == ("error", "-2132")
+        assert hass.states.get("sensor.bamboo_camera_last_reported") is None
+        assert hass.states.get("binary_sensor.bamboo_status_outdated").state == "off"
+
+        # After an hour without a successful read both count as outdated; old values stay.
+        old = dt_util.utcnow() - timedelta(minutes=61)
+        coordinator.states["AW1"].status_fetched_at = old
+        coordinator.states["VI1"].status_wanted_since = old
+        coordinator.async_update_listeners()
+        assert hass.states.get("binary_sensor.feeder_status_outdated").state == "on"
+        assert hass.states.get("binary_sensor.bamboo_status_outdated").state == "on"
+        assert hass.states.get("sensor.feeder_battery").state == "80"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        for x in patches:
+            x.stop()
+
+
 async def test_siren_and_light(hass):
     from homeassistant.exceptions import HomeAssistantError
 
