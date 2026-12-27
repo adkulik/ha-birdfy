@@ -30,6 +30,7 @@ from .const import (
     DEVICE_REFRESH_INTERVAL,
     DOMAIN,
     EVENT_FETCH_LIMIT,
+    STATUS_OUTDATED_AFTER,
     STATUS_REFRESH_INTERVAL,
 )
 from .history import VisitHistory
@@ -59,9 +60,16 @@ class BirdfyDeviceState:
     status: BirdfyStatus | None = None
     status_attempted_at: datetime | None = None
     status_fetched_at: datetime | None = None  # last successful fetch
+    status_wanted_since: datetime | None = None  # first attempt
     status_route: str | None = None
     status_route_attempts: list[StatusRouteAttempt] = field(default_factory=list)
     status_fields: list[str] = field(default_factory=list)  # last success, names only
+
+    @property
+    def status_outdated(self) -> bool:
+        """True if the camera status could not be read for a while."""
+        since = self.status_fetched_at or self.status_wanted_since
+        return since is not None and dt_util.utcnow() - since > STATUS_OUTDATED_AFTER
 
     @property
     def visits_today(self) -> int:
@@ -250,6 +258,7 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         ):
             return
         state.status_attempted_at = now
+        state.status_wanted_since = state.status_wanted_since or now
         try:
             result = await self.api.async_get_status(state.device)
         except BirdfyError as err:

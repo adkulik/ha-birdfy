@@ -43,6 +43,7 @@ class BirdfySensorDescription(SensorEntityDescription):
     attrs_fn: Callable[[BirdfyDeviceState, str], dict[str, Any] | None] = lambda s, lang: None
     daily: bool = False
     status: bool = False  # needs the camera status (AWS IoT shadow)
+    always_available: bool = False  # also before the first successful status read
     history: bool = False
 
 
@@ -50,6 +51,18 @@ def _last_time(state: BirdfyDeviceState) -> datetime | None:
     if state.last_visit is None or not state.last_visit.timestamp:
         return None
     return dt_util.utc_from_timestamp(state.last_visit.timestamp)
+
+
+def _status_fetch_attributes(state: BirdfyDeviceState) -> dict[str, Any]:
+    """How the last status read went, without IDs or addresses."""
+    last = state.status_route_attempts[-1] if state.status_route_attempts else None
+    ok = state.status_fetched_at is not None and state.status_fetched_at >= state.status_attempted_at
+    return {
+        "last_attempt": state.status_attempted_at,
+        "last_result": None if state.status_attempted_at is None else "ok" if ok else "error",
+        "route": state.status_route,
+        "error": None if ok or last is None else str(last.detail or last.code or last.category or "error"),
+    }
 
 
 SENSORS: tuple[BirdfySensorDescription, ...] = (
@@ -125,6 +138,22 @@ SENSORS: tuple[BirdfySensorDescription, ...] = (
         value_fn=lambda s, lang: s.status.wifi_signal if s.status else None,
         status=True,
     ),
+    BirdfySensorDescription(
+        key="status_fetched",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s, lang: s.status_fetched_at,
+        attrs_fn=lambda s, lang: _status_fetch_attributes(s),
+        status=True,
+        always_available=True,
+    ),
+    BirdfySensorDescription(
+        key="camera_reported",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s, lang: s.status.reported_at if s.status else None,
+        status=True,
+    ),
 )
 
 
@@ -139,8 +168,8 @@ async def async_setup_entry(
         for serial, state in coordinator.states.items()
         for description in SENSORS
         if not description.status or state.device.has_status
-        # The VicoHome status route never reports a battery temperature.
-        if not (state.device.is_vicohome and description.key == "battery_temperature")
+        # The VicoHome status route never reports a battery temperature or the time of the report.
+        if not (state.device.is_vicohome and description.key in ("battery_temperature", "camera_reported"))
     )
 
 
@@ -153,7 +182,11 @@ class BirdfySensor(BirdfyEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        if self.entity_description.status and self.state_data.status is None:
+        if (
+            self.entity_description.status
+            and not self.entity_description.always_available
+            and self.state_data.status is None
+        ):
             return False
         return super().available
 

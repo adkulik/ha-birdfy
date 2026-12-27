@@ -609,3 +609,22 @@ def test_iot_address_follows_the_camera_region():
     assert (cam.iot_endpoint, cam.iot_region) == (host.format("us-west-2"), "us-west-2")
     assert _camera("127.0.0.1:8080", iotRegion="us-west-2").iot_endpoint == "127.0.0.1:8080"
     assert _camera(None).iot_endpoint is None
+
+
+def test_shadow_report_time():
+    from datetime import UTC, datetime
+
+    from custom_components.birdfy_connect.api import BirdfyStatus
+
+    shadow = {
+        "state": {"reported": {"battery": {"capCur": 80, "capMax": 100}}},
+        "metadata": {"reported": {
+            "battery": {"capCur": {"timestamp": 1798300000}, "capMax": {"timestamp": 1798200000}},
+            "netStatus": {"wifiSignalStrength": {"timestamp": 1798300060}},
+            "connected": {"timestamp": 1798399999},  # can be written by the cloud
+        }},
+    }
+    assert BirdfyStatus.from_shadow(shadow).reported_at == datetime.fromtimestamp(1798300060, UTC)
+    for metadata in (None, [], {}, {"reported": []}, {"reported": {"battery": {"capCur": {"timestamp": "x"}}}},
+                     {"reported": {"battery": {"timestamp": 1e30}}}):
+        assert BirdfyStatus.from_shadow({**shadow, "metadata": metadata}).reported_at is None

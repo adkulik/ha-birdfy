@@ -99,6 +99,12 @@
       },
       "wifi_signal": {
         "name": "Wi-Fi signal"
+      },
+      "status_fetched": {
+        "name": "Status last fetched"
+      },
+      "camera_reported": {
+        "name": "Camera last reported"
       }
     },
     "image": {
@@ -123,6 +129,9 @@
       },
       "cloud_connection": {
         "name": "Cloud connection"
+      },
+      "status_outdated": {
+        "name": "Status outdated"
       }
     },
     "light": {

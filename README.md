@@ -34,6 +34,9 @@ For each camera on the account:
 | `sensor.<camera>_battery_voltage` | Battery voltage (diagnostic, disabled by default) |
 | `sensor.<camera>_wi_fi_signal` | Wi-Fi signal strength in dBm (diagnostic, disabled by default) |
 | `binary_sensor.<camera>_cloud_connection` | Whether the camera is connected to the Birdfy cloud (diagnostic) |
+| `sensor.<camera>_status_last_fetched` | When Home Assistant last read the camera status from Birdfy successfully, with the last attempt and its result as attributes (diagnostic) |
+| `sensor.<camera>_camera_last_reported` | When the camera itself last sent battery or Wi-Fi data to Birdfy (diagnostic). Not available on VicoHome-based models |
+| `binary_sensor.<camera>_status_outdated` | On when the status could not be read for an hour. Battery, charging, Wi-Fi and cloud connection then still show their last known values (diagnostic) |
 | `siren.<camera>_siren` | Sounds the camera's siren, with an optional `duration` in seconds. Only on cameras that have one, see [Siren and light](#siren-and-light) |
 | `light.<camera>_light` | The camera's light. It goes out by itself when the camera falls asleep. Only on cameras that have one |
 
