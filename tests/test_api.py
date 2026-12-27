@@ -245,6 +245,7 @@ async def test_domain_fallback():
     assert calls == [
         "https://localweb.nvts.co/v1/users/login/v2",
         "https://localweb.netvue.co/v1/users/login/v2",
+        "https://localweb.nvts.co/v1/devices/v3",
         "https://localweb.netvue.co/v1/devices/v3",
     ]
 
@@ -288,7 +289,35 @@ async def test_live_view_uses_the_other_domain_when_netvue_is_blocked():
         "https://us-east-1-api2.netvue.co/devices/SECRET1/play",
         "https://us-east-1-api2.nvts.co/devices/SECRET1/play",
     ]
-    assert not api._fallback  # only this request moved, the rest stays on nvts.co
+
+
+async def test_one_unreachable_host_does_not_move_the_other_requests():
+    """centralapi has no netvue.co twin; a failure there must not affect live view (#65)."""
+    from custom_components.birdfy_connect.api import CENTRAL_API, BirdfyError
+    session = _Connecting(["centralapi.", ".netvue.co"])
+    api = _signed_in(session)
+    with pytest.raises(BirdfyError) as err:
+        await api._get(f"{CENTRAL_API}/story/x")
+    assert "centralapi.nvts.co" in str(err.value)
+    assert session.calls == [f"{CENTRAL_API}/story/x"]
+    session.calls.clear()
+    assert await api.async_live_start("SECRET1", 0) == "k"
+    assert session.calls[-1] == "https://us-east-1-api2.nvts.co/devices/SECRET1/play"
+
+
+async def test_returns_to_the_usual_domain_once_it_works_again(caplog):
+    session = _Connecting([".nvts.co"])
+    api = _signed_in(session)
+    url = "https://localweb.nvts.co/v1/devices/v3"
+    await api._get(url)
+    await api._get(url)
+    assert session.calls[-1] == "https://localweb.netvue.co/v1/devices/v3"
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1  # not one per request
+    session.blocked = []
+    session.calls.clear()
+    await api._get(url)
+    assert session.calls == [url]
 
 
 async def test_connection_errors_name_the_host_and_reason_only():
