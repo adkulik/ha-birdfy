@@ -68,10 +68,12 @@ NEST_PRODUCTS = frozenset({"N01"})  # Birdfy Nest
 VICOHOME_PRODUCTS = frozenset({"O01"})  # Birdfy Feeder Bamboo Mini
 
 # Birdfy serves the same API under two domains. The integration uses nvts.co
-# (like the Birdfy apps); if a host there stops resolving, it switches to the
-# netvue.co twin for the rest of the session.
+# (like the Birdfy apps); a request that can't reach its host goes to the same
+# host on the other domain, that one request only.
 PRIMARY_DOMAIN = ".nvts.co"
 FALLBACK_DOMAIN = ".netvue.co"
+# Hosts that exist on nvts.co only.
+HOSTS_WITHOUT_TWIN = frozenset({"centralapi.nvts.co"})
 
 # The AWS IoT shadow (camera status) is read with short-lived STS keys.
 IOT_SERVICE = "iotdata"
@@ -865,7 +867,7 @@ class BirdfyApi:
         self._userid: str | None = None
         self._region = DEFAULT_REGION
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
-        self._fallback = False
+        self._unreachable_hosts: set[str] = set()  # already warned about
         self._sts: dict[tuple[str, int], tuple[dict[str, str], float]] = {}
         self._sts_types: dict[str, int] = {}  # the kind of keys that works, per camera
         self._local_keys: dict[str, str] = {}
@@ -877,21 +879,23 @@ class BirdfyApi:
     def api_base(self) -> str:
         return f"https://{self._region}-api2.nvts.co"
 
-    def _url(self, url: str) -> str:
-        return _swap_domain(url) if self._fallback else url
-
-    def _switch_to_fallback(self, err: Exception, url: str) -> bool:
-        """Use the netvue.co twin from now on; True if that is worth a retry."""
-        if self._fallback or not _is_unreachable(err) or _swap_domain(url) == url:
-            return False
-        _LOGGER.warning(
-            "Birdfy host %s is unreachable (%s); switching to the %s domain",
-            urlsplit(url).hostname,
-            type(err).__name__,
-            FALLBACK_DOMAIN.lstrip("."),
-        )
-        self._fallback = True
-        return True
+    def _twin(self, err: Exception, url: str) -> str | None:
+        """The same URL on the other domain, if this failure is worth a retry there."""
+        host = urlsplit(url).hostname or ""
+        if not _is_unreachable(err) or host in HOSTS_WITHOUT_TWIN:
+            return None
+        twin = _swap_domain(url)
+        if twin == url:
+            # From netvue.co only when no connection was made, so nothing is started twice.
+            if not isinstance(err, aiohttp.ClientConnectorError):
+                return None
+            twin = _swap_domain(url, FALLBACK_DOMAIN, PRIMARY_DOMAIN)
+            if twin == url:
+                return None
+        level = logging.DEBUG if host in self._unreachable_hosts else logging.WARNING
+        self._unreachable_hosts.add(host)
+        _LOGGER.log(level, "Birdfy host unreachable: %s; trying %s", _failure(err, url), urlsplit(twin).hostname)
+        return twin
 
     @property
     def user_id(self) -> str | None:
@@ -912,17 +916,19 @@ class BirdfyApi:
             "x-nvs-ucid": UCID,
             "x-nvs-udid": self._udid,
         }
+        url = LOGIN_URL
         for attempt in (1, 2):
-            url = self._url(LOGIN_URL)
             try:
                 async with self._session.post(
                     url, json=payload, headers=headers, timeout=REQUEST_TIMEOUT
                 ) as resp:
                     status = resp.status
                     data = _unwrap(await resp.json(content_type=None))
+                self._unreachable_hosts.discard(urlsplit(url).hostname or "")
                 break
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-                if attempt == 1 and self._switch_to_fallback(err, url):
+                if attempt == 1 and (twin := self._twin(err, url)):
+                    url = twin
                     continue
                 raise BirdfyError(f"Login request failed: {_failure(err, url)}") from err
 
@@ -976,16 +982,13 @@ class BirdfyApi:
     ) -> Any:
         """Signed request; logs in first and retries once on an expired session.
 
-        Also retries once on the netvue.co twin when an nvts.co host is unreachable.
-        Live view asks netvue.co first; if that can't be reached (blocked on the
-        network, for example), the same request goes to its nvts.co twin.
+        Also retries once on the other domain when a host can't be reached.
         """
-        swapped = relogged = False
-        twin: str | None = None
+        relogged = False
+        target = url
         for _attempt in range(3):
             if self._token is None:
                 await self.async_login()
-            target = twin or self._url(url)
             try:
                 headers = self._auth_headers()
                 if json_body is not None:
@@ -1000,17 +1003,11 @@ class BirdfyApi:
                 ) as resp:
                     status = resp.status
                     data = await resp.json(content_type=None) if status < 500 else None
+                self._unreachable_hosts.discard(urlsplit(target).hostname or "")
             except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-                if not swapped and self._switch_to_fallback(err, target):
-                    swapped = True
+                if target == url and (twin := self._twin(err, target)):
+                    target = twin
                     continue
-                # Only when no connection was made, so nothing is started twice.
-                if not swapped and not self._fallback and isinstance(err, aiohttp.ClientConnectorError):
-                    twin = _swap_domain(target, FALLBACK_DOMAIN, PRIMARY_DOMAIN)
-                    if twin != target:
-                        _LOGGER.debug("Request failed: %s; trying the other domain", _failure(err, target))
-                        swapped = True
-                        continue
                 raise BirdfyError(f"Request failed: {_failure(err, target)}") from err
 
             if status == 401 and not relogged:

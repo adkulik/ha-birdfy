@@ -59,7 +59,7 @@ unidentified visit.
   Birdfy cloud (on AWS IoT), read every 15 minutes. Reading it does not wake the
   camera, so it does not drain the battery.
 - Birdfy serves its API under two domains (`nvts.co` and `netvue.co`). If one
-  stops resolving, the integration switches to the other automatically.
+  can't be reached, the integration tries the same request on the other.
 
 ## Long-term visit statistics
 
