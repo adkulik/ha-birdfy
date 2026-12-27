@@ -52,6 +52,7 @@ const RECAP_LABELS = {
     new_chip: "New",
     today_new: "{n} new",
     breakdown: "Species breakdown",
+    unidentified: "Not identified",
     no_species: "No identified species in this period.",
     since: "History since {date}",
     importing: "Importing earlier visits…",
@@ -108,6 +109,7 @@ const RECAP_LABELS = {
     new_chip: "Új",
     today_new: "{n} új",
     breakdown: "Fajok",
+    unidentified: "Nem azonosított",
     no_species: "Ebben az időszakban nincs azonosított faj.",
     since: "Előzmények kezdete: {date}",
     importing: "Korábbi látogatások importálása…",
@@ -164,6 +166,7 @@ const RECAP_LABELS = {
     new_chip: "Neu",
     today_new: "{n} neu",
     breakdown: "Artenübersicht",
+    unidentified: "Nicht erkannt",
     no_species: "Keine erkannten Arten in diesem Zeitraum.",
     since: "Verlauf seit {date}",
     importing: "Frühere Besuche werden importiert…",
@@ -569,7 +572,8 @@ class BirdfyRecapCard extends BirdfyHistoryCard {
     const fresh = showNew ? result.new_species : [];
     const freshSet = new Set(fresh);
     const species = Object.entries(result.species);
-    const max = species.length ? species[0][1] : 1;
+    const unidentified = result.unidentified_visits || 0;
+    const max = Math.max(species.length ? species[0][1] : 1, unidentified);
     const bars = species
       .map(
         ([name, count]) =>
@@ -581,6 +585,14 @@ class BirdfyRecapCard extends BirdfyHistoryCard {
           )}%"></div></div></div>`
       )
       .join("");
+    const other = unidentified
+      ? `<div class="row other"><div class="label"><span>${recapEscape(t("unidentified"))}</span><strong>${num(
+          unidentified
+        )}</strong></div><div class="track"><div class="fill" style="width:${Math.max(
+          2,
+          (unidentified / max) * 100
+        )}%"></div></div></div>`
+      : "";
     const today = result.today;
     const todayNew = showNew ? today.new_species.length : 0;
     const todayLine = [
@@ -608,7 +620,7 @@ class BirdfyRecapCard extends BirdfyHistoryCard {
       (config.show_hours !== false && result.visits ? this._hours(result.hours) : "") +
       (config.show_species !== false
         ? `<div class="species"><h3>${recapEscape(t("breakdown"))}</h3>${
-            bars || `<div class="muted">${recapEscape(t("no_species"))}</div>`
+            (bars || `<div class="muted">${recapEscape(t("no_species"))}</div>`) + other
           }</div>`
         : "") +
       this._footer(
@@ -689,6 +701,8 @@ class BirdfyRecapCard extends BirdfyHistoryCard {
         color: var(--primary-text-color); }
       .track { height: 6px; margin-top: 3px; background: var(--divider-color); border-radius: 6px; overflow: hidden; }
       .fill { height: 100%; background: var(--primary-color); border-radius: 6px; }
+      .other .label { color: var(--secondary-text-color); }
+      .other .fill { background: var(--secondary-text-color); }
       .chip { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 11px;
         font-weight: 600; line-height: 1.6; background: var(--warning-color, #f4b740); color: #1b1b1b; }
       .hours { margin-top: 16px; }

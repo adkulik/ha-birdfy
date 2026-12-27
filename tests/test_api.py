@@ -249,6 +249,60 @@ async def test_domain_fallback():
     ]
 
 
+class _Connecting:
+    """A session that can't connect to some domains because of their certificate."""
+
+    def __init__(self, blocked):
+        self.blocked, self.calls = blocked, []
+
+    def request(self, method, url, **kw):
+        import ssl
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import aiohttp
+
+        @asynccontextmanager
+        async def respond():
+            self.calls.append(url)
+            if any(domain in url for domain in self.blocked):
+                reason = ssl.SSLCertVerificationError(1, "failed")
+                reason.verify_message = "unable to get local issuer certificate"
+                raise aiohttp.ClientConnectorCertificateError(
+                    SimpleNamespace(host="x", port=443, ssl=True, is_ssl=True), reason)
+            yield _Resp(200, {"provider": "NV_RELAY", "sessionKey": "k"})
+        return respond()
+
+
+def _signed_in(session):
+    api = BirdfyApi(session, "a@b.hu", "h", "android-1")
+    api._token, api._userid, api._region = "T", "1", "us-east-1"
+    return api
+
+
+async def test_live_view_uses_the_other_domain_when_netvue_is_blocked():
+    session = _Connecting([".netvue.co"])
+    api = _signed_in(session)
+    assert await api.async_live_start("SECRET1", 0) == "k"
+    assert session.calls == [
+        "https://us-east-1-api2.netvue.co/devices/SECRET1/play",
+        "https://us-east-1-api2.nvts.co/devices/SECRET1/play",
+    ]
+    assert not api._fallback  # only this request moved, the rest stays on nvts.co
+
+
+async def test_connection_errors_name_the_host_and_reason_only():
+    from custom_components.birdfy_connect.api import BirdfyError
+    session = _Connecting([".netvue.co", ".nvts.co"])
+    api = _signed_in(session)
+    with pytest.raises(BirdfyError) as err:
+        await api.async_live_start("SECRET1", 0)
+    assert str(err.value) == (
+        "Request failed: ClientConnectorCertificateError at us-east-1-api2.nvts.co "
+        "(unable to get local issuer certificate)")
+    assert len(session.calls) == 2
+
+
 async def test_live_agora():
     from unittest.mock import AsyncMock, patch as _patch
     from custom_components.birdfy_connect.api import AGORA_APP_ID
