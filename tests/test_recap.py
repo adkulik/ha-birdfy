@@ -13,7 +13,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.birdfy_connect.api import BirdfyDevice
 from custom_components.birdfy_connect.const import CONF_PASSWORD_HASH, CONF_UDID, DOMAIN
-from custom_components.birdfy_connect.recap import build_life_list, build_recap, period_range
+from custom_components.birdfy_connect.recap import build_collage, build_life_list, build_recap, period_range
+from custom_components.birdfy_connect.species import art_name, load_art
 
 from .test_init import DEVICE, api_patch
 
@@ -216,6 +217,17 @@ async def test_recap_ws_and_card_file(hass, hass_ws_client, hass_client):
         assert (await call(period=2026))["result"]["period"] == "2026"  # an unquoted YAML year
         assert not (await call(first_weekday=7))["success"]
 
+        collage = (await call(type=f"{DOMAIN}/collage", period="all"))["result"]
+        assert [(e["species"], e["art"], e["visits"]) for e in collage["species"]] == [
+            ("Great Tit", "parus-major", 2),
+            ("Robin", "erithacus-rubecula", 1),
+            ("Wren", "troglodytes-troglodytes", 1),
+        ]
+        assert collage["species"][0]["last_visit"] == {"serial": "SN123", "id": "a"}
+        assert collage["visits"] == 3 and collage["importing"] is True and len(collage["cameras"]) == 2
+        assert (await call(type=f"{DOMAIN}/collage", period="nope"))["error"]["code"] == "invalid_period"
+        assert (await call(type=f"{DOMAIN}/collage", serial="nope"))["error"]["code"] == "not_found"
+
         async def life(**kwargs):
             return await call(type=f"{DOMAIN}/life_list", **kwargs)
 
@@ -266,8 +278,56 @@ async def test_recap_ws_and_card_file(hass, hass_ws_client, hass_client):
         response = await client.get("/birdfy_connect/birdfy-history-cards.js")
         assert response.status == 200
         text = await response.text()
-        assert "birdfy-recap-card" in text and "birdfy-life-list-card" in text
+        assert "birdfy-recap-card" in text and "birdfy-life-list-card" in text and "birdfy-collage-card" in text
         assert await hass.config_entries.async_unload(entry.entry_id)
     finally:
         for x in patches:
             x.stop()
+
+
+def test_rolling_periods():
+    today = date(2026, 12, 28)
+    assert period_range("last_7_days", today) == (date(2026, 12, 22), date(2026, 12, 29))
+    assert period_range("last_30_days", today) == (date(2026, 11, 29), date(2026, 12, 29))
+
+
+async def test_collage_period_and_unknown_species(hass):
+    visits = [
+        ("SN1", "old", visit(local(2026, 12, 1, 9), "Great Tit")),
+        ("SN1", "new", visit(local(2026, 12, 23, 9), "Great Tit (male)", "Great Tit (female)")),
+        ("SN1", "odd", visit(local(2026, 12, 23, 8), "Squirrel")),
+        ("SN1", "none", visit(local(2026, 12, 23, 7), "bird")),
+    ]
+    now = dt_util.as_utc(datetime(*NOW, tzinfo=dt_util.get_default_time_zone()))
+    week = build_collage(visits, "hu", "last_7_days", now=now)
+    assert [(e["species"], e["art"], e["visits"], e["last_visit"]["id"]) for e in week["species"]] == [
+        ("Squirrel", None, 1, "odd"), ("Széncinege", "parus-major", 1, "new")]
+    assert week["visits"] == 3
+    assert build_collage(visits, "en", "all", now=now)["species"][0]["visits"] == 2
+
+
+def test_illustration_names():
+    load_art()
+    assert art_name("Eurasian Blue Tit") == art_name("Blue Tit") == "cyanistes-caeruleus"
+    assert art_name("Common Wood-Pigeon") == "columba-palumbus"
+    assert art_name("Squirrel") is None
+
+
+async def test_media_of_an_earlier_visit(hass):
+    """A visit of the saved history that left the recent list is looked up at Birdfy."""
+    from homeassistant.components.media_source import Unresolvable
+
+    from custom_components.birdfy_connect.media_source import _async_find_event
+
+    found = SimpleNamespace(alarm_id="a")
+    page = AsyncMock(return_value=([SimpleNamespace(alarm_id="b"), found], None))
+    coordinator = SimpleNamespace(
+        api=SimpleNamespace(async_get_event_page=page),
+        history=SimpleNamespace(visit_ids=lambda serial: [("a", visit(1000, "Wren")), ("c", visit(1000, "Wren"))]))
+    state = SimpleNamespace(find_event=lambda one: None, device=SimpleNamespace(serial="SN1"))
+    assert await _async_find_event(coordinator, state, "a") is found
+    page.assert_awaited_once_with("SN1", start_ms=940_000, end_ms=1_060_000)
+    for unknown in ("c", "x"):  # no longer at Birdfy; never in the history
+        with pytest.raises(Unresolvable):
+            await _async_find_event(coordinator, state, unknown)
+    assert page.await_count == 2

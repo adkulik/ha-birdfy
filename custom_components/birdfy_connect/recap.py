@@ -1,4 +1,4 @@
-"""Visit recap and species life list for the dashboard cards.
+"""Visit recap, species collage and life list for the dashboard cards.
 
 Built on demand from the stored visit history, for one camera or several
 cameras together, so nothing large has to live in entity attributes.
@@ -14,9 +14,13 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
-from .history import _names
+from .history import _names, _species_labels
+from .species import art_name, load_art, translate
 
-PERIODS = ("today", "yesterday", "this_week", "this_month", "last_month", "this_year", "all")
+PERIODS = (
+    "today", "yesterday", "this_week", "last_7_days", "this_month", "last_30_days",
+    "last_month", "this_year", "all",
+)
 _MONTH = re.compile(r"([0-9]{4})-(0[1-9]|1[0-2])")
 _YEAR = re.compile(r"[0-9]{4}")
 # Years a month or year period may name (the end of 9999 is not a date).
@@ -55,6 +59,8 @@ def period_range(period: str, today: date, first_weekday: int = 0) -> tuple[date
     if period == "this_week":
         start = today - timedelta(days=(today.weekday() - first_weekday) % 7)
         return start, start + timedelta(days=7)
+    if period in ("last_7_days", "last_30_days"):  # today included
+        return today - timedelta(days=6 if period == "last_7_days" else 29), today + timedelta(days=1)
     if period == "this_month":
         return _month_start(today), _month_start(today, -1)
     if period == "last_month":
@@ -145,6 +151,57 @@ def build_recap(
             "new_species": new_between(today, today + timedelta(days=1)),
         },
         "earliest_visit": earliest.isoformat() if earliest else None,
+        "months": sorted(months, reverse=True),
+        "years": sorted({month[:4] for month in months}, reverse=True),
+    }
+
+
+def build_collage(
+    visits: Iterable[tuple[str, str, dict[str, Any]]],
+    language: str,
+    period: str,
+    first_weekday: int = 0,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """The species of a period with their illustration, visits and latest visit.
+
+    Visits come as (camera serial, event ID, visit). Reads the illustration
+    list from disk the first time: run in an executor.
+    """
+    load_art()
+    today = dt_util.as_local(now or dt_util.now()).date()
+    start, end = period_range(period, today, first_weekday)
+    found: dict[str, dict[str, Any]] = {}
+    months: set[str] = set()
+    count = 0
+    for serial, event_id, visit in visits:
+        day = dt_util.as_local(dt_util.utc_from_timestamp(visit["timestamp"])).date()
+        months.add(day.isoformat()[:7])
+        if (start is not None and day < start) or (end is not None and day >= end):
+            continue
+        count += 1
+        # Each species once per visit, as in the statistics.
+        for name, english in {translate(label, language): label for label in _species_labels(visit["species"])}.items():
+            entry = found.setdefault(name, {"species": name, "art": None, "visits": 0, "last": 0.0})
+            entry["visits"] += 1
+            entry["art"] = entry["art"] or art_name(english)
+            if visit["timestamp"] >= entry["last"]:
+                entry.update(last=visit["timestamp"], serial=serial, event_id=event_id)
+    return {
+        "period": period,
+        "start": start.isoformat() if start else None,
+        "end": (end - timedelta(days=1)).isoformat() if end else None,
+        "visits": count,
+        "species": [
+            {
+                "species": entry["species"],
+                "art": entry["art"],
+                "visits": entry["visits"],
+                "last_seen": dt_util.utc_from_timestamp(entry["last"]).isoformat(),
+                "last_visit": {"serial": entry["serial"], "id": entry["event_id"]},
+            }
+            for entry in sorted(found.values(), key=lambda entry: (-entry["visits"], entry["species"]))
+        ],
         "months": sorted(months, reverse=True),
         "years": sorted({month[:4] for month in months}, reverse=True),
     }

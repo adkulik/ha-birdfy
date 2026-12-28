@@ -40,6 +40,11 @@ For each camera on the account:
 | `siren.<camera>_siren` | Sounds the camera's siren, with an optional `duration` in seconds. Only on cameras that have one, see [Siren and light](#siren-and-light) |
 | `light.<camera>_light` | The camera's light. It goes out by itself when the camera falls asleep. Only on cameras that have one |
 
+It also adds five dashboard cards, listed under *Birdfy* in the **Add card**
+dialog: [live view](#live-view), [visits](#visits-card-photo-slideshow),
+[recap](#recap-card-visit-statistics), [life list](#life-list-card-every-species-seen)
+and [collage](#collage-card-illustrated-species).
+
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
 A bird detection whose species could not be recognized does count, as an
@@ -157,11 +162,13 @@ the latest poll (the last 100 motion events), which is plenty for a normal day.
 
 ## Recap card (visit statistics)
 
+<img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/docs/images/recap-card.png" alt="The recap card with visits, species, new species, time of day and a species breakdown" width="400">
+
 The **Birdfy recap card** shows the visit history: visits, species and days
 with visits for a period, the species seen for the first time, today's
 visits, visits by time of day (with the busiest hour), and a species
 breakdown. Pickers on the card switch the period (today,
-yesterday, this week, this month, last month, this year, all history, or any
+yesterday, this week, last 7 days, this month, last 30 days, last month, this year, all history, or any
 earlier month or year) and, with more than one camera, between one camera and
 all cameras together. Imported earlier visits are included.
 
@@ -172,7 +179,8 @@ option is in the visual editor. In YAML:
 type: custom:birdfy-recap-card
 # entity: camera.feeder_live_view  # one camera; leave out for all cameras
 # period: this_month               # the period it opens with: today, yesterday,
-#                                  # this_week, this_month, last_month, this_year,
+#                                  # this_week, last_7_days, this_month,
+#                                  # last_30_days, last_month, this_year,
 #                                  # all, a month ("2026-11") or a year ("2026")
 # stats_layout: row                # row or column
 # show_today: true
@@ -194,6 +202,8 @@ account keep their saved history and still count towards all cameras.
 
 ## Life list card (every species seen)
 
+<img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/docs/images/life-list-card.png" alt="The life list card with first and last sightings and visits per species" width="400">
+
 The **Birdfy life list card** lists every species the saved history has seen,
 numbered in the order they first appeared (the numbers show when it is
 sorted in the order seen), with each one's number of visits
@@ -209,6 +219,32 @@ type: custom:birdfy-life-list-card
 # show_dates: true                 # first and last sighting
 # title: Species life list
 ```
+
+## Collage card (illustrated species)
+
+<img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/docs/images/collage-card.png" alt="The collage card with ten illustrated species, frequent visitors larger" width="640">
+
+The **Birdfy collage card** draws every species of a period as an
+illustration, larger the more often it came. Tap a bird for its number of
+visits, its latest visit and that visit's photo and clip, for as long as
+Birdfy keeps them. Pickers switch the period and, with more than one camera,
+the camera. Add it from the **Add card** list like the recap card; every
+option is in the visual editor. In YAML:
+
+```yaml
+type: custom:birdfy-collage-card
+# entity: camera.feeder_live_view  # one camera; leave out for all cameras
+# period: last_7_days              # as in the recap card
+# show_names: true                 # the name under each bird
+# title: Bird collage
+```
+
+There are illustrations of about 1,240 species; the others are listed by name
+below the collage. Your browser loads the illustrations of the species you have
+seen from the jsDelivr CDN, so jsDelivr sees which ones are requested. They come
+from [AvianVisitors](https://github.com/Twarner491/AvianVisitors) and
+[HABirdDashboard](https://github.com/adamoberley/HABirdDashboard) (MIT licence),
+whose collage also inspired this card.
 
 ## Species names
 
@@ -415,3 +451,7 @@ Creative Commons Attribution (CC BY) licence.
 
 Not affiliated with Birdfy or Netvue.
 
+The collage card's illustrations are by
+[AvianVisitors](https://github.com/Twarner491/AvianVisitors) and
+[HABirdDashboard](https://github.com/adamoberley/HABirdDashboard), under the MIT
+licence; small versions of them are on this repository's `species-art` branch.

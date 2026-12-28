@@ -340,6 +340,10 @@ class VisitHistory:
         """The stored visits of a camera: timestamp and species labels as reported."""
         return list(self._data["cameras"].get(serial, {}).get("events", {}).values())
 
+    def visit_ids(self, serial: str) -> list[tuple[str, dict[str, Any]]]:
+        """The stored visits of a camera with their Birdfy event IDs."""
+        return list(self._data["cameras"].get(serial, {}).get("events", {}).items())
+
     def importing(self, serial: str) -> bool:
         """True while an import range is still being read (not a routine catch-up)."""
         return bool((self._data["cameras"].get(serial, {}).get("pending") or {}).get("import"))
