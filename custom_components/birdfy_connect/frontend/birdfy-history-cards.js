@@ -759,9 +759,9 @@ class BirdfyRecapCard extends BirdfyHistoryCard {
 
 // Illustrations by AvianVisitors and HABirdDashboard (MIT licence), loaded one
 // per species seen from this repository's "species-art" branch, which holds
-// small versions of them (scripts/build_art_images.py). The tag is fixed, so an
+// small versions of them (scripts/build_art_images.py). The commit is fixed, so an
 // illustration never changes under a released card.
-const ART_URL = "https://cdn.jsdelivr.net/gh/adkulik/ha-birdfy@species-art-1/illustrations/";
+const ART_URL = "https://cdn.jsdelivr.net/gh/adkulik/ha-birdfy@b89d858f05ac299cb865a98cd375f2cbd823430b/illustrations/";
 const ART_RETRY_MS = 10 * 60 * 1000;
 const COLLAGE_CELL = 4; // px per cell of the layout grid
 const COLLAGE_MASK = 64; // longest side of an outline, in points
