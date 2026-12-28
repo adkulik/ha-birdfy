@@ -101,6 +101,7 @@ HU_NAMES: dict[str, str] = {
 _PREFIXES = ("eurasian ", "european ", "common ", "western ", "northern ")
 
 _index: dict[str, int] | None = None
+_art: dict[str, str] | None = None
 _names: dict[str, list[str]] = {}
 
 
@@ -143,6 +144,27 @@ def load_language(language: str) -> None:
         _names[language] = _read(path)
     except (OSError, ValueError) as err:
         _LOGGER.warning("Could not load species names for %s: %s", language, err)
+
+
+def load_art() -> None:
+    """Load the list of illustrated species into memory (blocking: run in an executor)."""
+    global _art
+    if _art is not None:
+        return
+    try:
+        _art = _read(DATA_DIR / "art.json.gz")
+    except (OSError, ValueError) as err:
+        _LOGGER.warning("Could not load the list of species illustrations: %s", err)
+        _art = {}
+
+
+def art_name(name: str) -> str | None:
+    """The illustration of an English species name, or None if there is none."""
+    if not _art:
+        return None
+    # Some lists write "Wood-Pigeon" where IOC writes "Wood Pigeon".
+    keys = _keys(name) + _keys(name.replace("-", " "))
+    return next((_art[key] for key in keys if key in _art), None)
 
 
 def resolve_language(choice: str, ha_language: str | None, available: dict[str, str]) -> str:

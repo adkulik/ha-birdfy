@@ -29,7 +29,7 @@ from homeassistant.components.media_source import (
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .api import BirdfyError, BirdfyStoryMoment, is_image, stream_number
+from .api import BirdfyError, BirdfyEvent, BirdfyStoryMoment, is_image, stream_number
 from .const import DOMAIN
 from .coordinator import BirdfyCoordinator, BirdfyDeviceState
 
@@ -53,15 +53,36 @@ def find_camera(hass: HomeAssistant, serial: str) -> tuple[BirdfyCoordinator, Bi
     return None
 
 
+async def _async_find_event(
+    coordinator: BirdfyCoordinator, state: BirdfyDeviceState, alarm_id: str
+) -> BirdfyEvent:
+    """A recent visit, or an earlier one of the saved history looked up at Birdfy."""
+    if (event := state.find_event(alarm_id)) is not None:
+        return event
+    serial = state.device.serial
+    visit = dict(coordinator.history.visit_ids(serial)).get(alarm_id)
+    if visit is None:
+        raise Unresolvable("This visit is no longer in the recent list")
+    moment = int(visit["timestamp"] * 1000)
+    try:
+        events, _ = await coordinator.api.async_get_event_page(
+            serial, start_ms=moment - 60_000, end_ms=moment + 60_000
+        )
+    except BirdfyError as err:
+        raise Unresolvable(f"Birdfy did not return the visit: {err}") from err
+    event = next((one for one in events if one.alarm_id == alarm_id), None)
+    if event is None:
+        raise Unresolvable("Birdfy no longer has this visit")
+    return event
+
+
 async def async_video_url(hass: HomeAssistant, serial: str, alarm_id: str, index: int = 0) -> str:
     """A fresh link to one of a visit's clips (default: the main lens), or Unresolvable."""
     found = find_camera(hass, serial)
     if not found:
         raise Unresolvable("Unknown Birdfy camera")
     coordinator, state = found
-    event = state.find_event(alarm_id)
-    if event is None:
-        raise Unresolvable("This visit is no longer in the recent list")
+    event = await _async_find_event(coordinator, state, alarm_id)
     try:
         url = await coordinator.api.async_get_event_video_url(serial, event, index)
     except BirdfyError as err:
@@ -77,9 +98,7 @@ async def async_photo_url(hass: HomeAssistant, serial: str, alarm_id: str, index
     if not found:
         raise Unresolvable("Unknown Birdfy camera")
     coordinator, state = found
-    event = state.find_event(alarm_id)
-    if event is None:
-        raise Unresolvable("This visit is no longer in the recent list")
+    event = await _async_find_event(coordinator, state, alarm_id)
     try:
         url = await coordinator.api.async_get_event_picture_url(serial, event, index)
     except BirdfyError as err:

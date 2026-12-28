@@ -164,7 +164,8 @@ def main(path: str) -> None:
 
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("*.json.gz"):
-        old.unlink()
+        if old.name != "art.json.gz":  # from build_species_art.py
+            old.unlink()
     _write(OUT / "index.json.gz", index)
     built = {}
     for pos, code in enumerate(columns):

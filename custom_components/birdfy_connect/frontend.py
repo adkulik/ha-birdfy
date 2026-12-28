@@ -6,7 +6,8 @@ stream; cameras that stream over Agora (e.g. the original Feeder) are played
 in the browser with the Agora Web SDK, like the Birdfy web app does.
 
 The recap card (custom:birdfy-recap-card) shows the visit history of one or
-all cameras for a chosen period, and the life list card
+all cameras for a chosen period, the collage card (custom:birdfy-collage-card)
+an illustration of every species of a period, and the life list card
 (custom:birdfy-life-list-card) every species the history has seen.
 """
 
@@ -27,7 +28,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import BirdfyError
 from .const import DOMAIN
-from .recap import build_life_list, build_recap
+from .recap import build_collage, build_life_list, build_recap
 
 CARD_URL = f"/{DOMAIN}/birdfy-live-card.js"
 CARD_FILE = Path(__file__).parent / "frontend" / "birdfy-live-card.js"
@@ -54,6 +55,7 @@ async def async_setup_frontend(hass: HomeAssistant, version: str) -> None:
     websocket_api.async_register_command(hass, ws_visits)
     websocket_api.async_register_command(hass, ws_recap)
     websocket_api.async_register_command(hass, ws_life_list)
+    websocket_api.async_register_command(hass, ws_collage)
 
 
 def _camera_entity(hass: HomeAssistant, entity_id: str) -> Any:
@@ -263,3 +265,39 @@ async def ws_life_list(
         msg["id"],
         {"serial": serial, "species": species, "importing": importing, "cameras": _camera_list(cameras)},
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/collage",
+        vol.Optional("entity_id"): str,
+        vol.Optional("serial"): str,
+        vol.Optional("period", default="last_7_days"): vol.Coerce(str),
+        vol.Optional("first_weekday", default=0): vol.All(int, vol.Range(min=0, max=6)),
+    }
+)
+@websocket_api.async_response
+async def ws_collage(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The species of a period with their illustration and latest visit, for one camera or all."""
+    if (found := _history_cameras(hass, connection, msg)) is None:
+        return
+    cameras, serial, chosen, language = found
+    visits = [
+        (one, event_id, visit)
+        for one in chosen
+        for event_id, visit in cameras[one][0].history.visit_ids(one)
+    ]
+    importing = any(cameras[one][0].history.importing(one) for one in chosen)
+    try:
+        collage = await hass.async_add_executor_job(
+            build_collage, visits, language, msg["period"], msg["first_weekday"]
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_period", str(err))
+        return
+    collage["serial"] = serial
+    collage["importing"] = importing
+    collage["cameras"] = _camera_list(cameras)
+    connection.send_result(msg["id"], collage)

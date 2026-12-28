@@ -1,5 +1,5 @@
 /*
- * Birdfy visit history cards for Home Assistant. Both read the integration's
+ * Birdfy visit history cards for Home Assistant. They read the integration's
  * visit history, so they include imported earlier visits, for one camera or
  * all cameras together. Labels follow the user's language.
  *
@@ -9,8 +9,9 @@
  *
  *   type: custom:birdfy-recap-card
  *   entity: camera.feeder_live_view   # optional: one camera (default: all)
- *   period: this_month                # today, yesterday, this_week, this_month,
- *                                     # last_month, this_year, all, a month
+ *   period: this_month                # today, yesterday, this_week, last_7_days,
+ *                                     # this_month, last_30_days, last_month,
+ *                                     # this_year, all, a month
  *                                     # ("2026-11") or a year ("2026")
  *   stats_layout: row                 # row or column
  *   show_today: true
@@ -25,14 +26,34 @@
  *   entity: camera.feeder_live_view   # optional: one camera (default: all)
  *   sort: newest                      # newest, first, recent, count or name
  *   show_dates: true
+ *
+ * Collage card (custom:birdfy-collage-card): an illustration of every species
+ * of a period, larger the more often it came (birdfy_connect/collage). Tap a
+ * bird for its latest photo and clip.
+ *
+ *   type: custom:birdfy-collage-card
+ *   entity: camera.feeder_live_view   # optional: one camera (default: all)
+ *   period: last_7_days               # as in the recap card
+ *   show_names: true
  */
 
 const RECAP_REFRESH_MS = 10 * 60 * 1000;
-const RECAP_PERIODS = ["today", "yesterday", "this_week", "this_month", "last_month", "this_year", "all"];
+const RECAP_PERIODS = [
+  "today", "yesterday", "this_week", "last_7_days", "this_month", "last_30_days", "last_month", "this_year", "all",
+];
 const RECAP_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 
 const RECAP_LABELS = {
   en: {
+    last_7_days: "Last 7 days",
+    last_30_days: "Last 30 days",
+    collage_title: "Bird collage",
+    collage_error: "Couldn't load the collage: {error}",
+    close: "Close",
+    play_video: "Play the clip",
+    photo_gone: "Birdfy no longer has a photo of this visit.",
+    video_gone: "The clip can't be played.",
+    editor_names: "Show the names",
     title: "Bird visits",
     today: "Today",
     yesterday: "Yesterday",
@@ -90,6 +111,15 @@ const RECAP_LABELS = {
     editor_dates: "Show first and last sightings",
   },
   hu: {
+    last_7_days: "Elmúlt 7 nap",
+    last_30_days: "Elmúlt 30 nap",
+    collage_title: "Madárkollázs",
+    collage_error: "A kollázs nem tölthető be: {error}",
+    close: "Bezárás",
+    play_video: "Felvétel lejátszása",
+    photo_gone: "A Birdfynál már nincs meg ennek a látogatásnak a fotója.",
+    video_gone: "A felvétel nem játszható le.",
+    editor_names: "Nevek mutatása",
     title: "Madárlátogatások",
     today: "Ma",
     yesterday: "Tegnap",
@@ -147,6 +177,15 @@ const RECAP_LABELS = {
     editor_dates: "Első és utolsó észlelés mutatása",
   },
   de: {
+    last_7_days: "Letzte 7 Tage",
+    last_30_days: "Letzte 30 Tage",
+    collage_title: "Vogelcollage",
+    collage_error: "Die Collage konnte nicht geladen werden: {error}",
+    close: "Schließen",
+    play_video: "Aufnahme abspielen",
+    photo_gone: "Birdfy hat kein Foto dieses Besuchs mehr.",
+    video_gone: "Die Aufnahme kann nicht abgespielt werden.",
+    editor_names: "Namen anzeigen",
     title: "Vogelbesuche",
     today: "Heute",
     yesterday: "Gestern",
@@ -214,6 +253,7 @@ const RECAP_DEFAULTS = {
   show_hours: true,
 };
 
+const COLLAGE_DEFAULTS = { period: "last_7_days", show_names: true };
 const LIFE_LIST_DEFAULTS = { sort: "newest", show_dates: true };
 const LIFE_LIST_SORTS = ["newest", "first", "recent", "count", "name"];
 
@@ -547,7 +587,7 @@ class BirdfyRecapCard extends BirdfyHistoryCard {
     let text;
     if (period === "today" || period === "yesterday") {
       text = `${t(period)} · ${this._date(result.start, { weekday: "long", month: "long", day: "numeric" })}`;
-    } else if (period === "this_week") {
+    } else if (["this_week", "last_7_days", "last_30_days"].includes(period)) {
       const short = { month: "short", day: "numeric" };
       text = `${t(period)} · ${this._date(result.start, short)} – ${this._date(result.end, short)}`;
     } else if (period === "all") {
@@ -713,6 +753,423 @@ class BirdfyRecapCard extends BirdfyHistoryCard {
       .hour-bars div.zero { background: var(--divider-color); }
       .hour-labels { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 4px; font-size: 11px;
         color: var(--secondary-text-color); }
+    `;
+  }
+}
+
+// Illustrations by AvianVisitors and HABirdDashboard (MIT licence), loaded one
+// per species seen from this repository's "species-art" branch, which holds
+// small versions of them (scripts/build_art_images.py). The tag is fixed, so an
+// illustration never changes under a released card.
+const ART_URL = "https://cdn.jsdelivr.net/gh/adkulik/ha-birdfy@species-art-1/illustrations/";
+const ART_RETRY_MS = 10 * 60 * 1000;
+const COLLAGE_CELL = 4; // px per cell of the layout grid
+const COLLAGE_MASK = 64; // longest side of an outline, in points
+
+const collageArt = new Map(); // name -> { image, outline } (undefined outline: loading, null: failed)
+
+// The outline of an illustration, read from its transparency.
+function collageOutline(image) {
+  const scale = COLLAGE_MASK / Math.max(image.naturalWidth, image.naturalHeight);
+  const w = Math.max(1, Math.round(image.naturalWidth * scale));
+  const h = Math.max(1, Math.round(image.naturalHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.drawImage(image, 0, 0, w, h);
+  const pixels = context.getImageData(0, 0, w, h).data;
+  const solid = new Uint8Array(w * h);
+  for (let i = 0; i < solid.length; i++) solid[i] = pixels[i * 4 + 3] > 40 ? 1 : 0;
+  return { w, h, solid, aspect: image.naturalWidth / image.naturalHeight };
+}
+
+function collageLoad(name) {
+  let art = collageArt.get(name);
+  // After a failure (offline, for example) the name is shown instead for a while.
+  if (!art || (art.failed && Date.now() - art.failed > ART_RETRY_MS)) {
+    art = { outline: undefined };
+    collageArt.set(name, art);
+    art.ready = new Promise((resolve) => {
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.onload = () => {
+        try {
+          art.outline = collageOutline(image);
+        } catch (e) {
+          art.outline = null;
+        }
+        resolve();
+      };
+      image.onerror = () => {
+        art.outline = null;
+        art.failed = Date.now();
+        resolve();
+      };
+      image.src = `${ART_URL}${encodeURIComponent(name)}.webp`;
+    });
+  }
+  return art;
+}
+
+/*
+ * Place the birds around the middle without overlaps, following their outlines:
+ * the largest first, each in the free spot nearest the centre. Every bird gets
+ * { x, y, w, h } in px. The size is the largest at which the whole flock fits.
+ */
+function collageLayout(birds, width, height) {
+  const cols = Math.floor(width / COLLAGE_CELL);
+  const rows = Math.floor(height / COLLAGE_CELL);
+  if (!birds.length || cols < 10 || rows < 10) return false;
+  const spots = [];
+  for (let y = 0; y < rows; y += 2) {
+    for (let x = 0; x < cols; x += 2) {
+      spots.push([x, y, Math.hypot((x - cols / 2) / cols, (y - rows / 2) / rows)]);
+    }
+  }
+  spots.sort((a, b) => a[2] - b[2]);
+  const order = [...birds].sort((a, b) => b.weight - a.weight);
+
+  const place = (size) => {
+    const taken = new Uint8Array(cols * rows);
+    const placed = [];
+    for (const bird of order) {
+      const { outline } = bird;
+      const side = Math.max(size * bird.weight, 28);
+      const w = side * Math.sqrt(outline.aspect);
+      const h = side / Math.sqrt(outline.aspect);
+      const gw = Math.max(1, Math.round(w / COLLAGE_CELL));
+      const gh = Math.max(1, Math.round(h / COLLAGE_CELL));
+      const cells = [];
+      let bottom = 0;
+      let sum = 0;
+      for (let y = 0; y < gh; y++) {
+        for (let x = 0; x < gw; x++) {
+          const px = Math.min(outline.w - 1, Math.floor(((x + 0.5) / gw) * outline.w));
+          const py = Math.min(outline.h - 1, Math.floor(((y + 0.5) / gh) * outline.h));
+          if (outline.solid[py * outline.w + px]) {
+            cells.push([x, y]);
+            sum += x + 0.5;
+            bottom = Math.max(bottom, y + 1);
+          }
+        }
+      }
+      // The name goes under the middle of the body, not of the picture: a long
+      // tail would push it aside.
+      const middle = cells.length ? sum / cells.length : gw / 2;
+      if (bird.label) {
+        const lw = Math.ceil(bird.label / COLLAGE_CELL);
+        const left = Math.round(middle - lw / 2);
+        for (let y = bottom; y < bottom + 5; y++) for (let x = left; x < left + lw; x++) cells.push([x, y]);
+      }
+      let spot;
+      search: for (const [cx, cy] of spots) {
+        const ox = cx - (gw >> 1);
+        const oy = cy - (gh >> 1);
+        for (const [x, y] of cells) {
+          const gx = ox + x;
+          const gy = oy + y;
+          if (gx < 0 || gy < 0 || gx >= cols || gy >= rows || taken[gy * cols + gx]) continue search;
+        }
+        spot = [ox, oy];
+        break;
+      }
+      if (!spot) return null;
+      const box = { left: Infinity, top: Infinity, right: 0, bottom: 0 };
+      for (const [x, y] of cells) {
+        const gx = spot[0] + x;
+        const gy = spot[1] + y;
+        box.left = Math.min(box.left, gx);
+        box.top = Math.min(box.top, gy);
+        box.right = Math.max(box.right, gx + 1);
+        box.bottom = Math.max(box.bottom, gy + 1);
+        // Two cells of air around every bird and name.
+        for (let ny = Math.max(0, gy - 2); ny <= Math.min(rows - 1, gy + 2); ny++) {
+          for (let nx = Math.max(0, gx - 2); nx <= Math.min(cols - 1, gx + 2); nx++) taken[ny * cols + nx] = 1;
+        }
+      }
+      placed.push({ bird, box, x: spot[0] * COLLAGE_CELL, y: spot[1] * COLLAGE_CELL, w, h,
+        bottom: bottom * COLLAGE_CELL, middle: middle * COLLAGE_CELL });
+    }
+    return placed;
+  };
+
+  let low = 0;
+  let high = Math.max(width, height);
+  let best = place(0);
+  if (!best) return false;
+  for (let i = 0; i < 9; i++) {
+    const size = (low + high) / 2;
+    const found = place(size);
+    if (found) {
+      best = found;
+      low = size;
+    } else {
+      high = size;
+    }
+  }
+  const edge = (pick, side) => pick(...best.map((one) => one.box[side])) * COLLAGE_CELL;
+  const dx = (width - edge(Math.min, "left") - edge(Math.max, "right")) / 2;
+  const dy = (height - edge(Math.min, "top") - edge(Math.max, "bottom")) / 2;
+  for (const { bird, x, y, w, h, bottom, middle } of best) {
+    Object.assign(bird, { x: x + dx, y: y + dy, w, h, bottom, middle });
+  }
+  return true;
+}
+
+class BirdfyCollageCard extends BirdfyRecapCard {
+  static getConfigElement() {
+    return document.createElement("birdfy-collage-card-editor");
+  }
+
+  _defaults() {
+    return COLLAGE_DEFAULTS;
+  }
+
+  _normalize(config) {
+    config.period = String(config.period ?? "").trim() || COLLAGE_DEFAULTS.period;
+    return config;
+  }
+
+  _titleKey() {
+    return "collage_title";
+  }
+
+  _errorKey() {
+    return "collage_error";
+  }
+
+  _request() {
+    return { ...super._request(), type: "birdfy_connect/collage" };
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    this._resize = new ResizeObserver(() => {
+      const width = this._root?.querySelector(".flock")?.clientWidth;
+      if (width && width !== this._width) this._arrange();
+    });
+    if (this._root) this._resize.observe(this._root.querySelector(".body"));
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._resize?.disconnect();
+  }
+
+  _build() {
+    super._build();
+    const body = this._root.querySelector(".body");
+    // Outside the body, so a refresh doesn't interrupt a playing clip.
+    this._detail = document.createElement("div");
+    this._detail.className = "detail";
+    this._detail.hidden = true;
+    body.after(this._detail);
+    body.addEventListener("click", (ev) => {
+      const button = ev.target.closest("button[data-species]");
+      const name = (ev.detail && button?.closest(".flock") && this._birdAt(ev)) || button?.dataset.species;
+      if (name) this._select(name);
+    });
+    this._detail.addEventListener("click", (ev) => {
+      if (ev.target.closest(".close")) this._select(undefined);
+      else if (ev.target.closest(".play")) this._play();
+    });
+    this._resize?.observe(body);
+  }
+
+  _render() {
+    super._render();
+    if (!this._result) return;
+    const selected = this._selected && this._result.species.find((one) => one.species === this._selected);
+    if (this._selected && !selected) this._select(undefined);
+    this._arrange();
+  }
+
+  _body(result) {
+    const t = (key, vars) => recapLabel(this._hass, key, vars);
+    const footer = this._footer(result.importing ? t("importing") : "");
+    if (!result.species.length) return `<div class="empty">${recapEscape(t("no_species"))}</div>${footer}`;
+    return `<div class="flock"></div><div class="rest"></div>${footer}`;
+  }
+
+  _count(entry) {
+    const n = Number(entry.visits).toLocaleString(recapLanguage(this._hass));
+    return recapLabel(this._hass, entry.visits === 1 ? "visit_one" : "visit_many", { n });
+  }
+
+  async _arrange() {
+    const result = this._result;
+    const waiting = result.species.filter((one) => one.art).map((one) => collageLoad(one.art));
+    if (waiting.some((art) => art.outline === undefined)) {
+      const flock = this._root.querySelector(".flock");
+      if (flock) flock.innerHTML = `<div class="empty">${recapEscape(recapLabel(this._hass, "loading"))}</div>`;
+      await Promise.all(waiting.map((art) => art.ready));
+      if (this._result !== result) return;
+    }
+    const flock = this._root.querySelector(".flock");
+    const width = flock?.clientWidth;
+    if (!width) return; // not visible yet: the resize observer calls again
+    this._width = width;
+    const names = this._config.show_names !== false;
+    const height = Math.round(width < 480 ? width * 0.95 : Math.min(width * 0.6, 600));
+    const most = result.species[0].visits;
+    const pen = document.createElement("canvas").getContext("2d");
+    pen.font = `500 12px ${getComputedStyle(this).fontFamily || "sans-serif"}`;
+    const birds = [];
+    const rest = [];
+    for (const entry of result.species) {
+      const outline = entry.art && collageArt.get(entry.art)?.outline;
+      // Frequent visitors are larger, but a single visit still shows well.
+      if (outline) {
+        birds.push({
+          entry,
+          outline,
+          weight: Math.max(0.34, (entry.visits / most) ** 0.28),
+          label: names ? pen.measureText(entry.species).width + 6 : 0,
+        });
+      } else {
+        rest.push(entry);
+      }
+    }
+    const fits = collageLayout(birds, width, height);
+    if (!fits) rest.unshift(...birds.map((bird) => bird.entry));
+    this._birds = fits ? birds : [];
+    flock.style.height = this._birds.length ? `${height}px` : "0";
+    flock.innerHTML = this._birds
+      .map((bird) => {
+        const name = recapEscape(bird.entry.species);
+        const about = recapEscape(`${bird.entry.species}: ${this._count(bird.entry)}`);
+        return (
+          `<button data-species="${name}" title="${about}" aria-label="${about}" style="left:${bird.x}px;top:${bird.y}px;` +
+          `width:${bird.w}px;height:${bird.h}px"><img alt="" crossorigin="anonymous" src="${ART_URL}${encodeURIComponent(bird.entry.art)}.webp">` +
+          (names ? `<span style="top:${bird.bottom + 2}px;left:${bird.middle}px">${name}</span>` : "") +
+          `</button>`
+        );
+      })
+      .join("");
+    this._root.querySelector(".rest").innerHTML = rest
+      .map((entry) => `<button data-species="${recapEscape(entry.species)}">${recapEscape(entry.species)} · ${recapEscape(this._count(entry))}</button>`)
+      .join("");
+    this._mark();
+  }
+
+  // The bird under the pointer: the pictures' boxes overlap, the birds don't.
+  _birdAt(ev) {
+    const frame = this._root.querySelector(".flock").getBoundingClientRect();
+    const hit = this._birds.find((bird) => {
+      const x = Math.floor(((ev.clientX - frame.left - bird.x) / bird.w) * bird.outline.w);
+      const y = Math.floor(((ev.clientY - frame.top - bird.y) / bird.h) * bird.outline.h);
+      return x >= 0 && y >= 0 && x < bird.outline.w && y < bird.outline.h && bird.outline.solid[y * bird.outline.w + x];
+    });
+    return hit?.entry.species;
+  }
+
+  _mark() {
+    for (const button of this._root.querySelectorAll("button[data-species]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.species === this._selected));
+    }
+  }
+
+  async _select(name) {
+    this._selected = name === this._selected ? undefined : name;
+    this._mark();
+    const entry = this._selected && this._result.species.find((one) => one.species === this._selected);
+    this._detail.hidden = !entry;
+    this._detail.innerHTML = "";
+    if (!entry) return;
+    this._visit = entry.last_visit;
+    const t = (key, vars) => recapLabel(this._hass, key, vars);
+    const when = new Date(entry.last_seen).toLocaleString(recapLanguage(this._hass), {
+      year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit",
+    });
+    this._detail.innerHTML =
+      `<div class="detail-head"><div><h3>${recapEscape(entry.species)}</h3><div class="muted">${recapEscape(this._count(entry))} · ${recapEscape(
+        t("last_seen", { date: when })
+      )}</div></div><button class="close" aria-label="${recapEscape(t("close"))}"><ha-icon icon="mdi:close"></ha-icon></button></div>` +
+      `<div class="media"><div class="muted">${recapEscape(t("loading"))}</div></div>`;
+    const visit = this._visit;
+    const media = this._detail.querySelector(".media");
+    const gone = () => {
+      if (this._visit === visit) media.innerHTML = `<div class="muted">${recapEscape(t("photo_gone"))}</div>`;
+    };
+    try {
+      const image = new Image();
+      image.alt = entry.species;
+      image.onerror = gone;
+      image.onload = () => {
+        if (this._visit !== visit) return;
+        media.replaceChildren(image);
+        media.insertAdjacentHTML(
+          "beforeend",
+          `<button class="play" aria-label="${recapEscape(t("play_video"))}"><ha-icon icon="mdi:play"></ha-icon></button>`
+        );
+      };
+      image.src = await this._mediaUrl("photo", visit);
+    } catch (e) {
+      gone();
+    }
+  }
+
+  // A signed link: an <img> or <video> can't send the login token itself.
+  async _mediaUrl(kind, visit) {
+    const signed = await this._hass.callWS({
+      type: "auth/sign_path",
+      path: `/api/birdfy_connect/${kind}/${encodeURIComponent(visit.serial)}/${encodeURIComponent(visit.id)}`,
+      expires: 300,
+    });
+    return signed.path;
+  }
+
+  async _play() {
+    const visit = this._visit;
+    const media = this._detail.querySelector(".media");
+    media.querySelector(".play")?.remove();
+    const gone = () => {
+      media.querySelector("video")?.remove();
+      if (this._visit === visit && !media.querySelector(".muted")) {
+        media.insertAdjacentHTML("beforeend", `<div class="muted">${recapEscape(recapLabel(this._hass, "video_gone"))}</div>`);
+      }
+    };
+    try {
+      const url = await this._mediaUrl("video", visit);
+      if (this._visit !== visit) return;
+      const video = document.createElement("video");
+      Object.assign(video, { controls: true, autoplay: true, playsInline: true, onerror: gone, src: url });
+      video.onloadeddata = () => media.querySelector("img")?.remove();
+      media.append(video);
+    } catch (e) {
+      gone();
+    }
+  }
+
+  _style() {
+    return `
+      .flock { position: relative; }
+      .flock button { position: absolute; padding: 0; border: 0; background: none; cursor: pointer; font: inherit; }
+      .flock img { display: block; width: 100%; height: 100%; transition: transform .2s ease; }
+      .flock button:hover img, .flock button[aria-pressed="true"] img { transform: scale(1.04); }
+      .flock button:focus-visible, .rest button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px;
+        border-radius: 8px; }
+      .flock span { position: absolute; transform: translateX(-50%); white-space: nowrap; font-size: 12px;
+        font-weight: 500; line-height: 16px; color: var(--secondary-text-color); }
+      .flock button[aria-pressed="true"] span { color: var(--primary-text-color); font-weight: 600; }
+      .rest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+      .rest:empty { display: none; }
+      .rest button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+        color: var(--primary-text-color); background: var(--secondary-background-color); border: 1px solid var(--divider-color); }
+      .rest button[aria-pressed="true"] { border-color: var(--primary-color); }
+      .detail { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--divider-color); }
+      .detail[hidden] { display: none; }
+      .detail-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+      .detail h3 { font-size: 16px; margin: 0 0 2px; }
+      .detail button { display: grid; place-items: center; border: 0; border-radius: 50%; cursor: pointer; }
+      .close { width: 36px; height: 36px; flex: none; background: none; color: var(--secondary-text-color); }
+      .media { position: relative; margin-top: 10px; }
+      .media img, .media video { display: block; width: 100%; border-radius: 10px; }
+      .media img + video { position: absolute; inset: 0; height: 100%; opacity: 0; }
+      .play { position: absolute; top: calc(50% - 28px); left: calc(50% - 28px); width: 56px; height: 56px;
+        background: rgba(0, 0, 0, .55); color: #fff; }
+      @media (prefers-reduced-motion: reduce) { .flock img { transition: none; } }
     `;
   }
 }
@@ -964,6 +1421,21 @@ class BirdfyRecapCardEditor extends BirdfyHistoryCardEditor {
   }
 }
 
+class BirdfyCollageCardEditor extends BirdfyRecapCardEditor {
+  _defaults() {
+    return COLLAGE_DEFAULTS;
+  }
+
+  _labels() {
+    return { title: "editor_title", entity: "editor_entity", period: "editor_period", show_names: "editor_names" };
+  }
+
+  _schema() {
+    const shared = super._schema().filter((field) => ["title", "entity", "period"].includes(field.name));
+    return [...shared, { name: "show_names", selector: { boolean: {} } }];
+  }
+}
+
 class BirdfyLifeListCardEditor extends BirdfyHistoryCardEditor {
   _defaults() {
     return LIFE_LIST_DEFAULTS;
@@ -1011,6 +1483,19 @@ if (!customElements.get("birdfy-recap-card")) {
     type: "birdfy-recap-card",
     name: "Birdfy recap",
     description: "Visits, species and new species of a period, for one camera or all cameras.",
+    preview: true,
+  });
+}
+if (!customElements.get("birdfy-collage-card-editor")) {
+  customElements.define("birdfy-collage-card-editor", BirdfyCollageCardEditor);
+}
+if (!customElements.get("birdfy-collage-card")) {
+  customElements.define("birdfy-collage-card", BirdfyCollageCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "birdfy-collage-card",
+    name: "Birdfy collage",
+    description: "An illustration of every species seen in a period, larger the more often it came.",
     preview: true,
   });
 }
