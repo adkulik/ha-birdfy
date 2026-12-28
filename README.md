@@ -40,6 +40,11 @@ For each camera on the account:
 | `siren.<camera>_siren` | Sounds the camera's siren, with an optional `duration` in seconds. Only on cameras that have one, see [Siren and light](#siren-and-light) |
 | `light.<camera>_light` | The camera's light. It goes out by itself when the camera falls asleep. Only on cameras that have one |
 
+It also adds five dashboard cards, listed under *Birdfy* in the **Add card**
+dialog: [live view](#live-view), [visits](#visits-card-photo-slideshow),
+[recap](#recap-card-visit-statistics), [life list](#life-list-card-every-species-seen)
+and [collage](#collage-card-illustrated-species).
+
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
 A bird detection whose species could not be recognized does count, as an
@@ -157,6 +162,8 @@ the latest poll (the last 100 motion events), which is plenty for a normal day.
 
 ## Recap card (visit statistics)
 
+<img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/docs/images/recap-card.png" alt="The recap card with visits, species, new species, time of day and a species breakdown" width="400">
+
 The **Birdfy recap card** shows the visit history: visits, species and days
 with visits for a period, the species seen for the first time, today's
 visits, visits by time of day (with the busiest hour), and a species
@@ -195,6 +202,8 @@ account keep their saved history and still count towards all cameras.
 
 ## Life list card (every species seen)
 
+<img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/docs/images/life-list-card.png" alt="The life list card with first and last sightings and visits per species" width="400">
+
 The **Birdfy life list card** lists every species the saved history has seen,
 numbered in the order they first appeared (the numbers show when it is
 sorted in the order seen), with each one's number of visits
@@ -212,6 +221,8 @@ type: custom:birdfy-life-list-card
 ```
 
 ## Collage card (illustrated species)
+
+<img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/docs/images/collage-card.png" alt="The collage card with ten illustrated species, frequent visitors larger" width="640">
 
 The **Birdfy collage card** draws every species of a period as an
 illustration, larger the more often it came. Tap a bird for its number of
@@ -440,3 +451,7 @@ Creative Commons Attribution (CC BY) licence.
 
 Not affiliated with Birdfy or Netvue.
 
+The collage card's illustrations are by
+[AvianVisitors](https://github.com/Twarner491/AvianVisitors) and
+[HABirdDashboard](https://github.com/adamoberley/HABirdDashboard), under the MIT
+licence; small versions of them are on this repository's `species-art` branch.
