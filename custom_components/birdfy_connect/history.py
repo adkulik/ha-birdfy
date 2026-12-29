@@ -344,6 +344,28 @@ class VisitHistory:
         """The stored visits of a camera with their Birdfy event IDs."""
         return list(self._data["cameras"].get(serial, {}).get("events", {}).items())
 
+    def new_species(self, serial: str, visits: list[BirdfyEvent]) -> dict[str, list[str]]:
+        """Species that first appear in these new visits (oldest first), by event ID.
+
+        Empty while earlier visits are still being imported: they could have them.
+        """
+        if not visits or self.importing(serial):
+            return {}
+        ids = {visit.alarm_id for visit in visits}
+        known = {
+            name
+            for event_id, record in self.visit_ids(serial)
+            if event_id not in ids
+            for name in _species_labels(record["species"])
+        }
+        found: dict[str, list[str]] = {}
+        for visit in visits:
+            names = [name for name in dict.fromkeys(_species_labels(visit.species)) if name not in known]
+            if names:
+                found[visit.alarm_id] = names
+                known.update(names)
+        return found
+
     def importing(self, serial: str) -> bool:
         """True while an import range is still being read (not a routine catch-up)."""
         return bool((self._data["cameras"].get(serial, {}).get("pending") or {}).get("import"))

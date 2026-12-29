@@ -154,5 +154,45 @@
         "name": "Siren"
       }
     }
+  },
+  "triggers": {
+    "bird_seen": {
+      "name": "Bird seen",
+      "description": "Triggers when one or more feeders are visited by a bird, or only by the species you choose.",
+      "fields": {
+        "species": {
+          "name": "Species",
+          "description": "Only these species, in your language or in English. Leave empty for every bird."
+        }
+      }
+    },
+    "new_species_seen": {
+      "name": "New species seen",
+      "description": "Triggers when one or more feeders are visited by a species that is not in their saved history yet."
+    },
+    "animal_seen": {
+      "name": "Animal seen",
+      "description": "Triggers when one or more feeders are visited by another animal, such as a squirrel.",
+      "fields": {
+        "animal": {
+          "name": "Animal",
+          "description": "Only these animals, also when Birdfy is not sure. Birdfy names them in English. Leave empty for every animal."
+        }
+      }
+    },
+    "went_offline": {
+      "name": "Feeder went offline",
+      "description": "Triggers when one or more feeders lose their connection to the Birdfy cloud.",
+      "fields": {
+        "for": {
+          "name": "For at least",
+          "description": "How long the feeder has to stay offline."
+        }
+      }
+    },
+    "came_online": {
+      "name": "Feeder came back online",
+      "description": "Triggers when one or more feeders are connected to the Birdfy cloud again."
+    }
   }
 }
