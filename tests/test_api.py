@@ -657,3 +657,41 @@ def test_shadow_report_time():
     for metadata in (None, [], {}, {"reported": []}, {"reported": {"battery": {"capCur": {"timestamp": "x"}}}},
                      {"reported": {"battery": {"timestamp": 1e30}}}):
         assert BirdfyStatus.from_shadow({**shadow, "metadata": metadata}).reported_at is None
+
+
+def _seen(status="auto_success", mask=None, candidates=None, **groups):
+    """An event with objects per label group, as Birdfy sends them (#72)."""
+    import json
+
+    from custom_components.birdfy_connect.api import BirdfyEvent
+
+    frame = [{"name": name, "objects": [{"desc": d, "confidence": 70, "track": str(i)} for i, d in enumerate(labels)]}
+             for name, labels in groups.items()]
+    data = {"alarmId": "a", "alertTime": 1700000000000, "aiRecognitionStatus": status,
+            "description": json.dumps({"aiLabels": {"1": frame}} if frame else {})}
+    if mask is not None:
+        data["labelMask"] = mask
+    if candidates:
+        data["candidates"] = {"1": candidates}
+    return BirdfyEvent.from_api(data)
+
+
+def test_animals_are_not_birds():
+    squirrel = _seen(mask=16, animal=["Animal", "Squirrel"])
+    assert (squirrel.is_bird, squirrel.is_animal, squirrel.animals) == (False, True, ["Squirrel"])
+    assert (squirrel.species, squirrel.bird_count, squirrel.confidence) == ([], 0, 70)
+    # Not told apart: Birdfy's own "Animal" stays, a guess is a candidate.
+    unsure = _seen(mask=16, candidates=["Squirrel"], animal=["Animal"])
+    assert (unsure.is_bird, unsure.animals, unsure.candidates) == (False, ["Animal"], ["Squirrel"])
+    # The mask or the labels alone are enough.
+    for event in (_seen(mask=16), _seen(animal=["Dog"])):
+        assert (event.is_bird, event.is_animal) == (False, True)
+    # Both at once: a visit and an animal.
+    both = _seen(mask=48, bird=["Great Tit"], animal=["Squirrel"])
+    assert (both.is_bird, both.is_animal, both.species, both.animals) == (True, True, ["Great Tit"], ["Squirrel"])
+    assert both.bird_count == 1
+    # Birds as before: unidentified ones, and models without a mask.
+    for event in (_seen(mask=32), _seen(status="auto_failed", mask=32), _seen(), _seen(bird=["Bird"])):
+        assert (event.is_bird, event.is_animal) == (True, False)
+    nothing = _seen(status="auto_nobirds")
+    assert (nothing.is_bird, nothing.is_animal) == (False, False)

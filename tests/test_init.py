@@ -1145,3 +1145,44 @@ async def test_long_story_lists_everything_and_survives_a_failing_page():
     fail_at = 0
     with pytest.raises(BirdfyError):
         await api.async_get_story_moments("S", "7")
+
+
+async def test_animal_event(hass):
+    """A squirrel fires the animal event, never a bird visit (#72)."""
+    def animal(alarm_id, ago):
+        return BirdfyEvent.from_api({
+            "type": 50, "alarmId": alarm_id, "alertTime": int((time.time() - ago) * 1000), "labelMask": 16,
+            "aiRecognitionStatus": "auto_success", "description": json.dumps({"aiLabels": {
+                "1": [{"name": "animal", "objects": [{"desc": "Squirrel", "confidence": 77, "track": "1"}]}]}})})
+
+    events = [animal("old", 60), ev("e1", "Great Tit", 600)]
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+        CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "android-x"})
+    entry.add_to_hass(hass)
+    patches = api_patch(events)
+    for p in patches:
+        p.start()
+    try:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get("event.eteto_animal_visit").state == "unknown"
+        assert hass.states.get("sensor.eteto_last_visitor").state == "Great Tit"
+
+        events.insert(0, animal("new", 5))
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+        await hass.async_block_till_done()
+        state = hass.states.get("event.eteto_animal_visit")
+        assert state.state != "unknown"
+        attributes = state.attributes
+        assert (attributes["event_type"], attributes["animal"], attributes["animals"]) == (
+            "animal_visit", "Squirrel", ["Squirrel"])
+        assert attributes["confidence"] == 77 and attributes["event_id"] == "new"
+        assert attributes["video_url"] == "/api/birdfy_connect/video/SN123/new"
+        # Not a bird: no visit, no species, not in the history.
+        assert hass.states.get("event.eteto_bird_visit").state == "unknown"
+        assert hass.states.get("sensor.eteto_visits_today").state == "1"
+        assert hass.states.get("sensor.eteto_last_visitor").state == "Great Tit"
+        assert hass.states.get("sensor.eteto_total_visits").attributes["unidentified_visits"] == 0
+    finally:
+        for p in patches:
+            p.stop()

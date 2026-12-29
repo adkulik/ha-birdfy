@@ -67,6 +67,16 @@
             }
           }
         }
+      },
+      "animal": {
+        "name": "Animal visit",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "animal_visit": "Animal visit"
+            }
+          }
+        }
       }
     },
     "sensor": {

@@ -67,6 +67,16 @@
             }
           }
         }
+      },
+      "animal": {
+        "name": "Állatlátogatás",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "animal_visit": "Állatlátogatás"
+            }
+          }
+        }
       }
     },
     "sensor": {

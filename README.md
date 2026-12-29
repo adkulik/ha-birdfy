@@ -23,6 +23,7 @@ For each camera on the account:
 | Entity | What it shows |
 |---|---|
 | `event.<camera>_bird_visit` | Fires on every new bird visit. Attributes: `species` (main species), `species_en` (English name), `species_list`, `bird_count`, `confidence`, `candidates` (other possible species), `visit_time`, `event_id`, `video` / `video_url` (the visit's clip, see [Visit videos](#visit-videos)). Use it as an automation trigger. |
+| `event.<camera>_animal_visit` | Fires when Birdfy recognises another animal, such as a squirrel or a dog. Attributes: `animal`, `animals`, `candidates` (names as Birdfy sends them, in English; just `Animal` when it can't tell which), `confidence`, `visit_time`, `event_id`, `video` / `video_url`. Not on nest boxes |
 | `sensor.<camera>_last_visitor` | Species of the last visit (same attributes as the event) |
 | `sensor.<camera>_last_visit` | Time of the last visit |
 | `sensor.<camera>_visits_today` | Bird visits today, with a per-species breakdown in the `species` attribute (resets at midnight) |
@@ -51,6 +52,7 @@ and [collage](#collage-card-illustrated-species).
 
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
+Animals that Birdfy recognises have their own event, `event.<camera>_animal_visit`.
 A bird detection whose species could not be recognized does count, as an
 unidentified visit.
 
@@ -409,6 +411,29 @@ actions:
         # Long-press the notification to play the clip:
         video: "{{ state_attr('event.feeder_bird_visit', 'video_url') }}"
 ```
+
+Scare off squirrels, on a camera with a [siren](#siren-and-light):
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.feeder_animal_visit
+    not_from: unavailable
+conditions:
+  - condition: template
+    value_template: >
+      {{ 'Squirrel' in (trigger.to_state.attributes.animals or [])
+         + (trigger.to_state.attributes.candidates or []) }}
+actions:
+  - action: siren.turn_on
+    target:
+      entity_id: siren.feeder_siren
+    data:
+      duration: 5
+```
+
+The event comes with the delay of the polling interval (60 s by default), so the
+squirrel may already have left.
 
 Low battery reminder:
 
