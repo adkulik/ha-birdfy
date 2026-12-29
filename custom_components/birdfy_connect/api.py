@@ -31,6 +31,7 @@ from yarl import URL
 
 _LOGGER = logging.getLogger(__name__)
 BIRD_LABEL_MASK = 32  # labelMask bit for a bird detection
+ANIMAL_LABEL_MASK = 16  # labelMask bit for another animal
 
 UCID = "b3cf543b57"
 USER_AGENT = "Birdfy/1.19.2 (build 123960) NetvueSDK/1.6.1 Android/12"
@@ -711,6 +712,7 @@ class BirdfyEvent:
     bird_count: int
     confidence: int | None
     candidates: list[str]
+    animals: list[str] = field(default_factory=list)  # other animals, most frequent first
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     details: dict[str, Any] = field(default_factory=dict, repr=False)
     # Files of a nest box recording. Playable without a login, so never logged,
@@ -755,14 +757,24 @@ class BirdfyEvent:
         """True when Birdfy's AI found at least one bird.
 
         Label mask bit 32 marks a bird detection, which also counts when the
-        species recognition itself failed (an unidentified visit).
+        species recognition itself failed (an unidentified visit). A successful
+        recognition can also be of another animal, such as a squirrel.
         """
-        if self.species or self.ai_status == "auto_success":
+        if self.species or self._label_mask & BIRD_LABEL_MASK:
             return True
+        return self.ai_status == "auto_success" and not self.is_animal
+
+    @property
+    def is_animal(self) -> bool:
+        """True when Birdfy's AI found an animal other than a bird."""
+        return bool(self.animals or self._label_mask & ANIMAL_LABEL_MASK)
+
+    @property
+    def _label_mask(self) -> int:
         try:
-            return bool(int(self.raw.get("labelMask") or 0) & BIRD_LABEL_MASK)
+            return int(self.raw.get("labelMask") or 0)
         except (TypeError, ValueError):
-            return False
+            return 0
 
     @property
     def primary_species(self) -> str | None:
@@ -802,21 +814,26 @@ class BirdfyEvent:
             desc = {}
 
         counts: dict[str, int] = {}
+        animal_counts: dict[str, int] = {}
         tracks: set[str] = set()
         confidence: int | None = None
         labels = desc.get("aiLabels")
         if isinstance(labels, dict):
             for frame in labels.values():
                 for group in frame if isinstance(frame, list) else []:
-                    if not isinstance(group, dict) or group.get("name", "bird") != "bird":
+                    if not isinstance(group, dict):
+                        continue
+                    kind = group.get("name", "bird")
+                    if kind not in ("bird", "animal"):
                         continue
                     for obj in group.get("objects") or []:
                         if not isinstance(obj, dict):
                             continue
                         name = str(obj.get("desc") or "").strip()
+                        found = counts if kind == "bird" else animal_counts
                         if name:
-                            counts[name] = counts.get(name, 0) + 1
-                        if obj.get("track") is not None:
+                            found[name] = found.get(name, 0) + 1
+                        if kind == "bird" and obj.get("track") is not None:
                             tracks.add(str(obj["track"]))
                         conf = obj.get("confidence")
                         if isinstance(conf, (int, float)):
@@ -828,12 +845,16 @@ class BirdfyEvent:
         if named:
             species = named
 
+        animals = sorted(animal_counts, key=lambda n: -animal_counts[n])
+        # Likewise for a bare "Animal" next to a "Squirrel".
+        animals = [n for n in animals if n.casefold() != "animal"] or animals
+
         candidates: list[str] = []
         cand = data.get("candidates")
         if isinstance(cand, dict):
             for names in cand.values():
                 for name in names if isinstance(names, list) else []:
-                    if isinstance(name, str) and name not in candidates and name not in species:
+                    if isinstance(name, str) and name not in (*candidates, *species, *animals):
                         candidates.append(name)
 
         return cls(
@@ -844,6 +865,7 @@ class BirdfyEvent:
             bird_count=len(tracks) or (1 if species else 0),
             confidence=confidence,
             candidates=candidates,
+            animals=animals,
             raw=data,
             details=desc,
         )

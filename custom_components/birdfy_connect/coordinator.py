@@ -47,6 +47,7 @@ class BirdfyDeviceState:
     device: BirdfyDevice
     last_visit: BirdfyEvent | None = None
     new_visits: list[BirdfyEvent] = field(default_factory=list)
+    new_animals: list[BirdfyEvent] = field(default_factory=list)
     recent_events: list[BirdfyEvent] = field(default_factory=list)
     today: date | None = None
     today_visits: dict[str, BirdfyEvent] = field(default_factory=dict)
@@ -204,11 +205,12 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
 
         if state.initialized:
             # Oldest first, so automations see visits in the order they happened.
-            state.new_visits = [
-                e for e in reversed(visits) if e.alarm_id not in state.seen_ids
-            ]
+            new = [e for e in reversed(events) if e.alarm_id not in state.seen_ids]
+            state.new_visits = [e for e in new if e.is_bird]
+            state.new_animals = [e for e in new if e.is_animal]
         else:
             state.new_visits = []
+            state.new_animals = []
         state.seen_ids.update(e.alarm_id for e in events)
         if len(state.seen_ids) > 5000:
             state.seen_ids = {e.alarm_id for e in events}

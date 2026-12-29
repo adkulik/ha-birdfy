@@ -1,4 +1,4 @@
-"""Event entity: one event per bird visit."""
+"""Event entities: one event per bird visit, and per visit of another animal."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import BirdfyEvent
 from .species import translate
-from .const import DOMAIN, EVENT_TYPE_VISIT
+from .const import DOMAIN, EVENT_TYPE_ANIMAL, EVENT_TYPE_VISIT
 from .coordinator import BirdfyConfigEntry
 from .entity import BirdfyEntity
 
@@ -45,13 +45,32 @@ def visit_attributes(
     return attrs
 
 
+def animal_attributes(event: BirdfyEvent, serial: str) -> dict[str, Any]:
+    """Names as Birdfy sends them, in English."""
+    return {
+        "animal": event.animals[0] if event.animals else None,
+        "animals": list(event.animals),
+        "confidence": event.confidence,
+        "candidates": list(event.candidates),
+        "visit_time": dt_util.utc_from_timestamp(event.timestamp).isoformat(),
+        "event_id": event.alarm_id,
+        "video": video_media_id(serial, event),
+        "video_url": video_path(serial, event),
+    }
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: BirdfyConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities(BirdfyVisitEvent(coordinator, serial) for serial in coordinator.states)
+    entities: list[BirdfyEntity] = []
+    for serial, state in coordinator.states.items():
+        entities.append(BirdfyVisitEvent(coordinator, serial))
+        if not state.device.is_nest:  # nest boxes record stories, without this label
+            entities.append(BirdfyAnimalEvent(coordinator, serial))
+    async_add_entities(entities)
 
 
 class BirdfyVisitEvent(BirdfyEntity, EventEntity):
@@ -68,4 +87,23 @@ class BirdfyVisitEvent(BirdfyEntity, EventEntity):
             self._trigger_event(
                 EVENT_TYPE_VISIT, visit_attributes(event, self.coordinator.language, self._serial)
             )
+        super()._handle_coordinator_update()
+
+
+class BirdfyAnimalEvent(BirdfyEntity, EventEntity):
+    """Fires when Birdfy recognises an animal other than a bird, such as a squirrel.
+
+    Its own entity, so automations on the bird visit event don't run for animals.
+    """
+
+    _attr_event_types = [EVENT_TYPE_ANIMAL]
+    _attr_icon = "mdi:paw"
+
+    def __init__(self, coordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "animal")
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        for event in self.state_data.new_animals:
+            self._trigger_event(EVENT_TYPE_ANIMAL, animal_attributes(event, self._serial))
         super()._handle_coordinator_update()

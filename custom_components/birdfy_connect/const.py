@@ -21,6 +21,7 @@ MAX_SCAN_INTERVAL: Final = 900
 EVENT_FETCH_LIMIT: Final = 100
 
 EVENT_TYPE_VISIT: Final = "bird_visit"
+EVENT_TYPE_ANIMAL: Final = "animal_visit"
 
 DEVICE_REFRESH_INTERVAL: Final = timedelta(hours=6)
 
