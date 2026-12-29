@@ -1,8 +1,12 @@
+<p align="center"><img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/custom_components/birdfy_connect/brand/icon.png" alt="Birdfy logo" width="128"></p>
+
 # Birdfy for Home Assistant
 
 [![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=adkulik&repository=ha-birdfy&category=integration)
 [![GitHub release](https://img.shields.io/github/v/release/adkulik/ha-birdfy)](https://github.com/adkulik/ha-birdfy/releases)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/adkulik)
+[![License](https://img.shields.io/github/license/adkulik/ha-birdfy)](LICENSE)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-adkulik-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/adkulik)
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-adkulik-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/adkulik)
 
 A Home Assistant integration for **Birdfy** bird feeder cameras (made by Netvue).
 It brings **bird visits** into Home Assistant: which species visited, when, a
@@ -430,8 +434,7 @@ Open an issue with both (they contain no passwords or tokens).
 This integration is free and will stay free. If you find it useful, you can support further development:
 
 <a href="https://buymeacoffee.com/adkulik"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"></a>
-
-Recurring support is available through [GitHub Sponsors](https://github.com/sponsors/adkulik).
+<a href="https://github.com/sponsors/adkulik"><img src="https://raw.githubusercontent.com/adkulik/ha-birdfy/main/images/github-sponsors-button.png" alt="Sponsor on GitHub" height="50"></a>
 
 ## Credits
 
