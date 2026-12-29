@@ -1,0 +1,19 @@
+{
+  "triggers": {
+    "bird_seen": {
+      "trigger": "mdi:bird"
+    },
+    "new_species_seen": {
+      "trigger": "mdi:star-shooting"
+    },
+    "animal_seen": {
+      "trigger": "mdi:paw"
+    },
+    "went_offline": {
+      "trigger": "mdi:cloud-off-outline"
+    },
+    "came_online": {
+      "trigger": "mdi:cloud-check-outline"
+    }
+  }
+}

@@ -154,5 +154,45 @@
         "name": "Sziréna"
       }
     }
+  },
+  "triggers": {
+    "bird_seen": {
+      "name": "Madár érkezett",
+      "description": "Akkor indul, ha madár érkezik egy vagy több etetőhöz, vagy csak a kiválasztott fajoknál.",
+      "fields": {
+        "species": {
+          "name": "Faj",
+          "description": "Csak ezek a fajok, magyarul vagy angolul. Üresen hagyva minden madárnál indul."
+        }
+      }
+    },
+    "new_species_seen": {
+      "name": "Új faj érkezett",
+      "description": "Akkor indul, ha olyan faj érkezik egy vagy több etetőhöz, amely még nincs a mentett előzményében."
+    },
+    "animal_seen": {
+      "name": "Állat érkezett",
+      "description": "Akkor indul, ha más állat, például mókus érkezik egy vagy több etetőhöz.",
+      "fields": {
+        "animal": {
+          "name": "Állat",
+          "description": "Csak ezek az állatok, akkor is, ha a Birdfy nem biztos benne. A Birdfy angolul nevezi meg őket. Üresen hagyva minden állatnál indul."
+        }
+      }
+    },
+    "went_offline": {
+      "name": "Az etető nem elérhető",
+      "description": "Akkor indul, ha egy vagy több etető elveszíti a kapcsolatot a Birdfy felhővel.",
+      "fields": {
+        "for": {
+          "name": "Legalább ennyi ideig",
+          "description": "Mennyi ideig kell az etetőnek kapcsolat nélkül lennie."
+        }
+      }
+    },
+    "came_online": {
+      "name": "Az etető újra elérhető",
+      "description": "Akkor indul, ha egy vagy több etető újra kapcsolódik a Birdfy felhőhöz."
+    }
   }
 }

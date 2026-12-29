@@ -118,6 +118,22 @@ def _keys(name: str) -> list[str]:
     return keys
 
 
+_SEX_SUFFIX_RE = re.compile(r"\s*(\([^)]*\)|[\u2642\u2640])\s*$")
+
+
+def same_species(name: str, wanted: str) -> bool:
+    """Whether a name is the wanted bird; both in the same language.
+
+    Ignores case, hyphens and a regional word that only one of them has: "Blue
+    Tit" is "Eurasian Blue Tit", but "American Robin" isn't "European Robin".
+    The sex only counts if the wanted name has one.
+    """
+    if not _SEX_SUFFIX_RE.search(wanted):
+        name = _SEX_SUFFIX_RE.sub("", name)
+    name, wanted = name.replace("-", " "), wanted.replace("-", " ")
+    return _normalize(wanted) in _keys(name) or _normalize(name) in _keys(wanted)
+
+
 def _read(path: Path):
     return json.loads(gzip.decompress(path.read_bytes()))
 

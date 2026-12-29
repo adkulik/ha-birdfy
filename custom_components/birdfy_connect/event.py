@@ -33,6 +33,7 @@ def visit_attributes(
         "species": translate(event.primary_species, language),
         "species_en": event.primary_species,
         "species_list": [translate(n, language) for n in event.species],
+        "species_list_en": list(event.species),
         "bird_count": event.bird_count,
         "confidence": event.confidence,
         "candidates": [translate(n, language) for n in event.candidates],
@@ -84,9 +85,13 @@ class BirdfyVisitEvent(BirdfyEntity, EventEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         for event in self.state_data.new_visits:
-            self._trigger_event(
-                EVENT_TYPE_VISIT, visit_attributes(event, self.coordinator.language, self._serial)
-            )
+            language = self.coordinator.language
+            attributes = visit_attributes(event, language, self._serial)
+            new = self.state_data.new_species.get(event.alarm_id, [])
+            attributes["new_species"] = [translate(name, language) for name in new]
+            self._trigger_event(EVENT_TYPE_VISIT, attributes)
+            # One state per visit: with several in one poll, only the last would show.
+            self.async_write_ha_state()
         super()._handle_coordinator_update()
 
 
@@ -106,4 +111,5 @@ class BirdfyAnimalEvent(BirdfyEntity, EventEntity):
     def _handle_coordinator_update(self) -> None:
         for event in self.state_data.new_animals:
             self._trigger_event(EVENT_TYPE_ANIMAL, animal_attributes(event, self._serial))
+            self.async_write_ha_state()
         super()._handle_coordinator_update()

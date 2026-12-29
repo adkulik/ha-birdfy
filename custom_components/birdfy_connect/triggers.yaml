@@ -1,0 +1,42 @@
+.feeder: &feeder
+  entity:
+    integration: birdfy_connect
+
+bird_seen:
+  target: *feeder
+  fields:
+    species:
+      required: false
+      example: European Robin
+      selector:
+        text:
+          multiple: true
+
+new_species_seen:
+  target: *feeder
+
+animal_seen:
+  target: *feeder
+  fields:
+    animal:
+      required: false
+      example: Squirrel
+      selector:
+        select:
+          multiple: true
+          custom_value: true
+          options:
+            - Squirrel
+            - Dog
+
+went_offline:
+  target: *feeder
+  fields:
+    for:
+      required: false
+      default: "00:00:00"
+      selector:
+        duration:
+
+came_online:
+  target: *feeder

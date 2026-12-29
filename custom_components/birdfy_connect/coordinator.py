@@ -48,6 +48,8 @@ class BirdfyDeviceState:
     last_visit: BirdfyEvent | None = None
     new_visits: list[BirdfyEvent] = field(default_factory=list)
     new_animals: list[BirdfyEvent] = field(default_factory=list)
+    # Species (in English) of the new visits that the saved history didn't have, by event ID.
+    new_species: dict[str, list[str]] = field(default_factory=dict)
     recent_events: list[BirdfyEvent] = field(default_factory=list)
     today: date | None = None
     today_visits: dict[str, BirdfyEvent] = field(default_factory=dict)
@@ -211,6 +213,7 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         else:
             state.new_visits = []
             state.new_animals = []
+        state.new_species = self.history.new_species(state.device.serial, state.new_visits)
         state.seen_ids.update(e.alarm_id for e in events)
         if len(state.seen_ids) > 5000:
             state.seen_ids = {e.alarm_id for e in events}

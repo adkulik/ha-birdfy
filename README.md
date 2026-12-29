@@ -22,7 +22,7 @@ For each camera on the account:
 
 | Entity | What it shows |
 |---|---|
-| `event.<camera>_bird_visit` | Fires on every new bird visit. Attributes: `species` (main species), `species_en` (English name), `species_list`, `bird_count`, `confidence`, `candidates` (other possible species), `visit_time`, `event_id`, `video` / `video_url` (the visit's clip, see [Visit videos](#visit-videos)). Use it as an automation trigger. |
+| `event.<camera>_bird_visit` | Fires on every new bird visit. Attributes: `species` (main species), `species_en` (English name), `species_list`, `species_list_en`, `new_species` (species the saved history didn't have yet), `bird_count`, `confidence`, `candidates` (other possible species), `visit_time`, `event_id`, `video` / `video_url` (the visit's clip, see [Visit videos](#visit-videos)). For automations, see [Automation triggers](#automation-triggers). |
 | `event.<camera>_animal_visit` | Fires when Birdfy recognises another animal, such as a squirrel or a dog. Attributes: `animal`, `animals`, `candidates` (names as Birdfy sends them, in English; just `Animal` when it can't tell which), `confidence`, `visit_time`, `event_id`, `video` / `video_url`. Not on nest boxes |
 | `sensor.<camera>_last_visitor` | Species of the last visit (same attributes as the event) |
 | `sensor.<camera>_last_visit` | Time of the last visit |
@@ -396,34 +396,77 @@ Settings → Devices & services, update in HACS and restart, delete the old
 and sign in. Entity IDs come from the camera and entity names, so they normally
 stay the same.
 
-## Example automation
+## Automation triggers
+
+In the automation editor, choose **Add trigger**, then a Birdfy trigger and the
+feeder. No templates needed; an area or several feeders work too.
+
+| Trigger | Runs when |
+|---|---|
+| **Bird seen** | A bird visits. **Species** limits it to the birds you choose, in your language or in English |
+| **New species seen** | A species visits that the feeder's saved history doesn't have yet. Import earlier visits first ([Long-term visit statistics](#long-term-visit-statistics)), or every species counts as new once |
+| **Animal seen** | Birdfy recognises another animal, such as a squirrel. **Animal** limits it, also to Birdfy's guesses |
+| **Feeder went offline** | The feeder loses its connection to the Birdfy cloud, optionally for at least the time you set |
+| **Feeder came back online** | The connection is back |
+
+For the battery, use Home Assistant's own triggers with the feeder: *Battery
+became low*, *Battery level crossed threshold*, *Battery started charging* and
+*Battery stopped charging*.
+
+Visits arrive with the polling delay (60 s by default), and the connection is
+read every 15 minutes. The Birdfy triggers need a recent Home Assistant (tested
+with 2026.2 and later); on older versions use the event entities as state triggers.
+
+What an automation can use, as `trigger.…`:
+
+- Birds: `species`, `species_en`, `species_list`, `bird_count` (with **Species**
+  set, only the chosen birds are named); new species: `species`, `species_list`;
+  animals: `animal`, `animals`
+- All visits: `confidence`, `visit_time`, `event_id`, `video`, `video_url`
+- Offline and online: `offline_since`, and `offline_for` when back online
+
+### Examples
+
+A new species, with the photo and the clip:
 
 ```yaml
 triggers:
-  - trigger: state
-    entity_id: event.feeder_bird_visit
+  - trigger: birdfy_connect.new_species_seen
+    target:
+      entity_id: event.feeder_bird_visit
 actions:
   - action: notify.mobile_app_iphone
     data:
-      message: "{{ state_attr('event.feeder_bird_visit', 'species') or 'A bird' }} is at the feeder"
+      message: "New at the feeder: {{ trigger.species_list | join(', ') }}"
       data:
         image: /api/image_proxy/image.feeder_last_visit_photo
         # Long-press the notification to play the clip:
-        video: "{{ state_attr('event.feeder_bird_visit', 'video_url') }}"
+        video: "{{ trigger.video_url }}"
 ```
 
-Scare off squirrels, on a camera with a [siren](#siren-and-light):
+Only for robins and goldfinches:
 
 ```yaml
 triggers:
-  - trigger: state
-    entity_id: event.feeder_animal_visit
-    not_from: unavailable
-conditions:
-  - condition: template
-    value_template: >
-      {{ 'Squirrel' in (trigger.to_state.attributes.animals or [])
-         + (trigger.to_state.attributes.candidates or []) }}
+  - trigger: birdfy_connect.bird_seen
+    target:
+      entity_id: event.feeder_bird_visit
+    options:
+      species:
+        - European Robin
+        - European Goldfinch
+```
+
+Scare off squirrels, on a camera with a [siren](#siren-and-light). The squirrel
+may already have left by the time the event arrives:
+
+```yaml
+triggers:
+  - trigger: birdfy_connect.animal_seen
+    target:
+      entity_id: event.feeder_animal_visit
+    options:
+      animal: Squirrel
 actions:
   - action: siren.turn_on
     target:
@@ -432,20 +475,20 @@ actions:
       duration: 5
 ```
 
-The event comes with the delay of the polling interval (60 s by default), so the
-squirrel may already have left.
-
-Low battery reminder:
+Offline for three hours:
 
 ```yaml
 triggers:
-  - trigger: numeric_state
-    entity_id: sensor.feeder_battery
-    below: 20
+  - trigger: birdfy_connect.went_offline
+    target:
+      entity_id: event.feeder_bird_visit
+    options:
+      for:
+        hours: 3
 actions:
   - action: notify.mobile_app_iphone
     data:
-      message: "The bird feeder camera battery is at {{ states('sensor.feeder_battery') }}%"
+      message: "The bird feeder has been offline since {{ trigger.offline_since | as_local }}"
 ```
 
 ## Troubleshooting
