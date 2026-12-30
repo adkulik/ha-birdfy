@@ -85,7 +85,7 @@
       },
       "move_files": {
         "title": "Áthelyezed a mentett fájlokat?",
-        "description": "{count} mentett fájl ({size}) van itt: {old}. Áthelyezed őket ide: {new}? Ott {free} szabad. Az áthelyezéshez mindegyiknek és még 2 GB-nak kell hely. A fájlok apránként, a háttérben kerülnek át, és az új letöltések addig várnak.",
+        "description": "{count} mentett fájl ({size}) van itt: {old}. Áthelyezed őket ide: {new}? Ott {free} szabad hely van. Az összes fájlnak el kell férnie úgy, hogy még 2 GB szabadon maradjon. A fájlok apránként, a háttérben kerülnek át, és az új letöltések addig várnak.",
         "menu_options": {
           "move_now": "Áthelyezés",
           "move_leave": "Maradjanak a helyükön",
@@ -94,7 +94,7 @@
       },
       "move_no_room": {
         "title": "Nincs elég hely a mentett fájlok áthelyezéséhez",
-        "description": "{count} mentett fájl ({size}) van itt: {old}, de a(z) {new} tárhelyen csak {free} szabad. Az áthelyezéshez mindegyiknek és még 2 GB-nak kell hely. Hagyd őket a helyükön, vagy menj vissza, és válassz másik helyet.",
+        "description": "{count} mentett fájl ({size}) van itt: {old}, de a(z) {new} tárhelyen csak {free} szabad hely van. Az összes fájlnak el kell férnie úgy, hogy még 2 GB szabadon maradjon. Hagyd őket a helyükön, vagy menj vissza, és válassz másik helyet.",
         "menu_options": {
           "move_leave": "Maradjanak a helyükön",
           "move_back": "Vissza"
@@ -120,7 +120,7 @@
         "title": "Törlöd a mentett fájlokat?",
         "description": "Az új korlátok jelenleg {count} mentett fájlt ({size}) törölnének véglegesen, a legrégebbiekkel kezdve. Ez nem vonható vissza.",
         "menu_options": {
-          "apply_limits": "Törlés és mentés",
+          "apply_limits": "Fájlok törlése és a beállítások mentése",
           "cancel_limits": "Vissza"
         }
       },
@@ -157,7 +157,7 @@
         }
       },
       "confirm_delete": {
-        "title": "Végleges törlés?",
+        "title": "Véglegesen törlöd?",
         "description": "Fotók: {photos}\nVideók: {videos}\n\nEzek a fájlok véglegesen törlődnek. Ez nem vonható vissza.",
         "menu_options": {
           "delete_now": "Végleges törlés",
@@ -186,7 +186,7 @@
       "move_stopped": "Az áthelyezés leállt.",
       "move_finished": "Az áthelyezés már befejeződött.",
       "media_deleted": "Törölve. Fotók: {photos}. Videók: {videos}.",
-      "media_partly_deleted": "A tárhely menet közben nem válaszolt, ezért néhány fájl megmaradt. Törölt fotók: {photos}. Törölt videók: {videos}.",
+      "media_partly_deleted": "A tárhely törlés közben elérhetetlenné vált, ezért néhány fájl megmaradt. Törölt fotók: {photos}. Törölt videók: {videos}.",
       "media_not_deleted": "Nem történt törlés: a fájlok már nem voltak meg, vagy a tárhely nem volt elérhető.",
       "delete_changed": "Közben megváltozott a beállítás, vagy áthelyezés indult, ezért nem történt törlés. Nyisd meg újra a beállításokat."
     }
@@ -429,10 +429,10 @@
       "message": "Nem történt áthelyezés: a(z) {old} és a(z) {new} ugyanaz a tárhely, így a mentett {media} már ott vannak."
     },
     "archive_move_done": {
-      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} ({size} másolva)."
+      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} (összesen {size})."
     },
     "archive_move_done_conflicts": {
-      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} ({size} másolva). A(z) {old} tárhelyen maradt fájlok: {conflicts}, mert ugyanilyen nevű, de eltérő fájl már van itt: {new}."
+      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} (összesen {size}). A(z) {old} tárhelyen maradt fájlok: {conflicts}, mert ugyanilyen nevű, de eltérő fájl már van itt: {new}."
     },
     "archive_not_media": {
       "message": "nem „Médiatartalmak” célú"
