@@ -62,6 +62,9 @@ AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
 # get the second-lens live view too, but disabled by default.
 DUAL_LENS_PRODUCTS = frozenset({"N11", "O22", "N01", "O05"})  # Birdfy Feeder 2 Pro (both), Nest, Nest Duo
 SINGLE_LENS_PRODUCTS = frozenset({"O32", "O01"})  # Birdfy Feeder (original), Bamboo Mini
+# Birdfy streams these over Agora only, also when asked for its relay: the live card
+# plays them, Home Assistant's own player can't (#3, #84).
+AGORA_PRODUCTS = frozenset({"O32", "Q78"})  # Birdfy Feeder (original), Feeder Metal 2 4K
 # Nest boxes record "Stories" (a nesting season) instead of bird visits.
 NEST_PRODUCTS = frozenset({"N01", "O05"})  # Birdfy Nest, Nest Duo
 # Product codes whose status and live view run on the VicoHome (Addx) cloud
@@ -383,6 +386,11 @@ class BirdfyDevice:
         """The camera's VicoHome (Addx) serial number, if it has one."""
         value = self.raw.get("addxSn")
         return str(value) if isinstance(value, (str, int)) and str(value) else None
+
+    @property
+    def is_agora(self) -> bool:
+        """True for models known to stream over Agora only."""
+        return not self.is_vicohome and self.product_code in AGORA_PRODUCTS
 
     @property
     def is_vicohome(self) -> bool:

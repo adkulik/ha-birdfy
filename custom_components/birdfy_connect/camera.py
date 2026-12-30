@@ -138,6 +138,9 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
             # Home Assistant's own player can't play these; the card can.
             self._attr_supported_features = CameraEntityFeature(0)
             self.live_mode = "vicohome"
+        elif coordinator.states[serial].device.is_agora:
+            self._attr_supported_features = CameraEntityFeature(0)
+            self.live_mode = "agora"
 
     @property
     def extra_state_attributes(self) -> dict[str, str] | None:
@@ -168,6 +171,8 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
     def _set_live_mode(self, mode: str) -> None:
         if self.live_mode != mode:
             self.live_mode = mode
+            if mode == "relay":  # Home Assistant's own player can play it (after all)
+                self._attr_supported_features = CameraEntityFeature.STREAM
             if self.hass and self.entity_id:
                 self.async_write_ha_state()
 
