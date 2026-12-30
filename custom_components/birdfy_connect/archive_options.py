@@ -259,15 +259,18 @@ def move_preview(kind: str, source: Any, location: str, *, cameras: Collection[s
             "room": free is not None and free >= size + STOP_FREE_SPACE}
 
 
-def saved_amount(kind: str, settings: Mapping[str, Any], *,
-                 cameras: Collection[str] | None = ()) -> tuple[int, int, str, list[str]] | None:
+def saved_amount(kind: str, settings: Mapping[str, Any], *, cameras: Collection[str] | None = (),
+                 collection: bool = False) -> tuple[int, int, str, list[str]] | None:
     """What Delete saved media would remove for one kind: files, bytes, where and
-    which (relative paths), so exactly those are deleted; None if unreadable."""
+    which (relative paths), so exactly those are deleted; None if unreadable. Only
+    the Collection with collection=True."""
     path = root(kind, settings[keys(kind)["location"]])
     try:
         if storage._nothing_saved(path):
             return 0, 0, str(path), []
-        found = storage._sizes(path, storage.deletable(path, extensions(kind), False, cameras=cameras))
+        files = (storage.collection_files(path, extensions(kind), cameras=cameras) if collection
+                 else storage.archive_files(path, extensions(kind), cameras=cameras))
+        found = storage._sizes(path, files)
     except OSError:
         return None
     return (len(found), sum(size for _, size in found), str(path),
