@@ -37,6 +37,7 @@ from .const import (
     STATUS_OUTDATED_AFTER,
     STATUS_REFRESH_INTERVAL,
 )
+from .archive import MediaArchive
 from .history import VisitHistory
 
 _LOGGER = logging.getLogger(__name__)
@@ -139,6 +140,8 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         self._devices_fetched_at = None
         self.available_languages: dict[str, str] = {}
         self.history = VisitHistory(hass, entry.entry_id, int(entry.options.get(CONF_HISTORY_DAYS, 0)))
+        # Noting events for the archive begins once setup has worked (archive.async_start).
+        self.archive = MediaArchive(hass, entry.entry_id, entry.options)
 
     @property
     def language(self) -> str:
@@ -205,6 +208,8 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         events = await self._async_get_events(state)
         await self.history.async_update(self.api, state.device.serial, events, state.device.is_nest)
         await self._async_keep_older_visits(state, events)
+        if not state.initialized and state.older_visits:
+            self.history.observe(state.device.serial, state.older_visits)  # for the media archive
         state.recent_events = events
         visits = state.recent_visits
 

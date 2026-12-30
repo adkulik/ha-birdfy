@@ -23,6 +23,7 @@ _PAGES_PER_POLL = 2
 _PAGE_SIZE = 100
 _MAX_STALLS = 3
 _CATCH_UP_INTERVAL = timedelta(hours=6)
+_EARLY_EVENTS = 2000  # at most, kept for the media archive until it's connected
 
 
 _PLACEHOLDERS = {"", "bird", "unknown", "unknown bird", "none", "nest"}
@@ -68,6 +69,10 @@ class VisitHistory:
         self._retry_after: dict[str, datetime] = {}
         self._summaries: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._catch_up_requested: set[str] = set()
+        # Shown every event read (live and from history pages): the media archive.
+        self._observer: Callable[[str, list[BirdfyEvent]], None] | None = None
+        # Read before the archive was connected (the first update at setup): shown to it then.
+        self._early: list[tuple[str, list[BirdfyEvent]]] | None = []
 
     async def async_load(self) -> None:
         """Load native records and the legacy companion snapshot read-only."""
@@ -177,6 +182,31 @@ class VisitHistory:
             self._summaries.clear()
         return previous is None
 
+    @property
+    def observer(self) -> Callable[[str, list[BirdfyEvent]], None] | None:
+        return self._observer
+
+    @observer.setter
+    def observer(self, observer: Callable[[str, list[BirdfyEvent]], None] | None) -> None:
+        self._observer = observer
+        if observer is not None and self._early is not None:
+            early, self._early = self._early, None
+            for serial, events in early:
+                self.observe(serial, events)
+
+    def observe(self, serial: str, events: list[BirdfyEvent]) -> None:
+        """Show events to the observer (the media archive)."""
+        if self._observer is None:
+            room = _EARLY_EVENTS - sum(len(one) for _, one in self._early or [])
+            if self._early is not None and room > 0:
+                self._early.append((serial, list(events)[:room]))
+            return
+        try:
+            self._observer(serial, events)
+        except Exception as err:  # noqa: BLE001
+            # Only the kind of error: its text could hold event details.
+            _LOGGER.error("The media archive could not note new events: %s", type(err).__name__)
+
     def request_catch_up(self) -> None:
         """Catch up every camera on its next update, e.g. after a lost connection."""
         self._catch_up_requested.update(self._data["cameras"])
@@ -203,6 +233,7 @@ class VisitHistory:
         self, api: BirdfyApi, serial: str, events: list[BirdfyEvent], stories: bool
     ) -> None:
         now = dt_util.utcnow()
+        self.observe(serial, events)
         get_page: Callable[..., Awaitable[tuple[list[BirdfyEvent], Any]]] = (
             api.async_get_story_page if stories else api.async_get_event_page
         )
@@ -250,6 +281,7 @@ class VisitHistory:
                 _LOGGER.debug("Could not read visit history: %s", err)
                 self._retry_after[serial] = now + timedelta(minutes=5)
                 break
+            self.observe(serial, page)
             for event in page:
                 timestamp = int(event.timestamp * 1000)
                 if (pending["start_ms"] is None or timestamp >= pending["start_ms"]) and timestamp <= pending["end_ms"]:

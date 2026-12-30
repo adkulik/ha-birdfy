@@ -3,6 +3,7 @@
   "name": "Birdfy",
   "after_dependencies": [
     "frontend",
+    "hassio",
     "recorder"
   ],
   "categories": [
