@@ -1321,3 +1321,35 @@ async def test_close_up_photo_of_a_dual_lens_feeder(hass):
     finally:
         for x in patches:
             x.stop()
+
+
+async def test_agora_models_offer_no_live_view_in_the_own_player(hass):
+    """Known to stream over Agora only: no player that can only fail (#84)."""
+    metal = BirdfyDevice(serial="METAL", name="Metal", raw={"productCode": "Q78"})
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    joined = {"app_id": "a", "channel": "c", "token": "t", "provider": "AGORA_WEBRTC"}
+    agora = AsyncMock(return_value=joined)
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[metal, DEVICE])),
+        patch(f"{p}.async_live_agora", agora)]
+    for x in patches:
+        x.start()
+    try:
+        entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+            CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "u"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        state = hass.states.get("camera.metal_live_view")
+        assert (state.attributes["supported_features"], state.attributes["live_mode"]) == (0, "agora")
+        assert hass.states.get("camera.eteto_live_view").attributes["supported_features"] == 2
+        camera = hass.data["entity_components"]["camera"].get_entity("camera.metal_live_view")
+        assert (await camera.async_live_session())["mode"] == "agora"  # the card plays it
+        # Should Birdfy offer its relay one day, the own player is back.
+        agora.return_value = None
+        assert await camera.async_live_session() == {"mode": "relay"}
+        state = hass.states.get("camera.metal_live_view")
+        assert (state.attributes["supported_features"], state.attributes["live_mode"]) == (2, "relay")
+    finally:
+        for x in patches:
+            x.stop()
