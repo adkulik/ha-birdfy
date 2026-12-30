@@ -25,6 +25,9 @@ const MAX_SESSION_MS = 10 * 60 * 1000;
 const RELAY_PICTURE_TIMEOUT_MS = 15000;
 // Agora / VicoHome: how long to wait for the first decoded frame.
 const PICTURE_TIMEOUT_MS = 20000;
+// Agora: how long joining its channel may take. Without this a blocked connection
+// (firewall, VPN, ad blocker) would show "Connecting…" forever.
+const JOIN_TIMEOUT_MS = 30000;
 
 // Can this browser decode H.265 (HEVC) over WebRTC? Many Birdfy/Netvue
 // cameras can be set to H.265, which Firefox (and often Edge) can't play.
@@ -830,13 +833,14 @@ class BirdfyLiveCard extends HTMLElement {
     this._message("");
     this._mode = "connecting";
     this._live = false;
+    const run = (this._run = {}); // stopping, or starting again, ends this one
     this._render();
     try {
       const info = await this._hass.callWS({
         type: "birdfy_connect/live_session",
         entity_id: this._config.entity,
       });
-      if (this._mode !== "connecting") return; // stopped meanwhile
+      if (this._run !== run) return; // stopped meanwhile
       if (info.mode === "agora") {
         await this._startAgora(info);
       } else if (info.mode === "vicohome") {
@@ -847,6 +851,7 @@ class BirdfyLiveCard extends HTMLElement {
         await this._showPicture(true);
         this._watchRelay();
       }
+      if (this._run !== run) return;
       this._render();
       clearTimeout(this._timer);
       this._timer = setTimeout(
@@ -854,6 +859,9 @@ class BirdfyLiveCard extends HTMLElement {
         MAX_SESSION_MS
       );
     } catch (err) {
+      // Stopped while connecting (another tab or page, say): not a failure, though
+      // the join then ends with an error ("WS_ABORT: LEAVE").
+      if (this._run !== run) return;
       await this._end(`Live view failed: ${(err && (err.message || err.code)) || err}`);
     }
   }
@@ -891,7 +899,11 @@ class BirdfyLiveCard extends HTMLElement {
   }
 
   async _startAgora(info) {
+    const run = this._run;
     const AgoraRTC = await loadAgora();
+    if (this._run !== run) return; // stopped meanwhile
+    let joined = false;
+    let reason = "";
     const client = AgoraRTC.createClient({ mode: "rtc", codec: "h264" });
     this._client = client;
     this._mode = "agora";
@@ -909,10 +921,29 @@ class BirdfyLiveCard extends HTMLElement {
     client.on("user-left", () => {
       if (this._client === client) this._end("The camera ended the live view.");
     });
-    client.on("connection-state-change", (state) => {
-      if (state === "DISCONNECTED" && this._client === client) this._end("The live view was interrupted.");
+    client.on("connection-state-change", (state, previous, why) => {
+      if (why) reason = String(why);
+      // While joining, join() itself reports what went wrong.
+      if (state === "DISCONNECTED" && joined && this._client === client) {
+        this._end(`The live view was interrupted${reason ? ` (${reason})` : ""}.`);
+      }
     });
-    await client.join(info.app_id, info.channel, info.token || null, null);
+    let timer;
+    try {
+      await Promise.race([
+        client.join(info.app_id, info.channel, info.token || null, null),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(
+            `no connection to the video service (Agora) within ${JOIN_TIMEOUT_MS / 1000} seconds` +
+            `${reason ? ` (${reason})` : ""}. A firewall, VPN or ad blocker may be blocking it; try another browser or network.`
+          )), JOIN_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    joined = true;
+    if (this._run !== run) return;
     clearTimeout(this._connectTimer);
     this._connectTimer = setTimeout(() => {
       if (this._client === client && !this._live) {
@@ -985,6 +1016,7 @@ class BirdfyLiveCard extends HTMLElement {
   }
 
   async _teardown() {
+    this._run = undefined;
     clearTimeout(this._timer);
     clearTimeout(this._connectTimer);
     clearInterval(this._relayWatch);
