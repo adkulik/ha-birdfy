@@ -47,10 +47,10 @@ For each camera on the account:
 | `siren.<camera>_siren` | Sounds the camera's siren, with an optional `duration` in seconds. Only on cameras that have one, see [Siren and light](#siren-and-light) |
 | `light.<camera>_light` | The camera's light. It goes out by itself when the camera falls asleep. Only on cameras that have one |
 
-It also adds five dashboard cards, listed under *Birdfy* in the **Add card**
+It also adds six dashboard cards, listed under *Birdfy* in the **Add card**
 dialog: [live view](#live-view), [visits](#visits-card-photo-slideshow),
-[recap](#recap-card-visit-statistics), [life list](#life-list-card-every-species-seen)
-and [collage](#collage-card-illustrated-species).
+[recap](#recap-card-visit-statistics), [life list](#life-list-card-every-species-seen),
+[collage](#collage-card-illustrated-species) and [gallery](#gallery-card-saved-photos-and-videos).
 
 A **visit** is a motion event in which Birdfy's AI recognised at least one bird.
 Motion events without a bird (wind, a squirrel, a cat) do not count as visits.
@@ -206,7 +206,9 @@ account, each one's limits, moves and Delete saved media only touch its own came
   a little at a time in the background, with a notification when it's done;
   new downloads wait until then. You can stop a move from the options menu.
 - **Delete saved media** in the options menu permanently deletes the saved
-  photos, videos or both. Visits already saved aren't downloaded again.
+  photos, videos or both. Visits already saved aren't downloaded again. Files
+  in your [Collection](#gallery-card-saved-photos-and-videos) are kept unless
+  you tick **Also delete the Collection**.
 - Turning saving off stops new downloads and leaves the saved files alone, and
   so does removing the integration.
 
@@ -326,6 +328,42 @@ seen from the jsDelivr CDN, so jsDelivr sees which ones are requested. They come
 from [AvianVisitors](https://github.com/Twarner491/AvianVisitors) and
 [HABirdDashboard](https://github.com/adamoberley/HABirdDashboard) (MIT licence),
 whose collage also inspired this card.
+
+## Gallery card (saved photos and videos)
+
+The **Birdfy gallery card** shows the photos and videos the integration
+[saved](#saving-photos-and-videos), newest first, for one camera or all
+cameras. Pickers filter by month, day and species (motion events and animals
+are listed after the species), and tabs switch between photos and videos. Tap
+one to see it full size and step through the others; a video plays from the
+start, loaded completely first unless the card is set to stream.
+
+**Your Collection:** in the viewer, **Save to Collection** keeps a photo or
+video forever: the limits never delete it, and Delete saved media keeps it
+unless asked. A star marks it in the gallery, and the **Collection** button
+shows only those. **Remove from Collection** puts it back under the limits;
+if they would then delete it straight away, the card says so and asks first
+(only an administrator can confirm). Files in the Collection are in a
+`collection` folder next to the others and move with them to a new location.
+
+Add it from the **Add card** list; every option is in the visual editor. In
+YAML:
+
+```yaml
+type: custom:birdfy-gallery-card
+# entity: camera.feeder_live_view  # one camera; leave out for all cameras
+# media_type: both                 # photo, video or both
+# rows: 2                          # rows of thumbnails per page
+# thumbnail_size: medium           # small, medium or large
+# show_motion: true                # saved motion events
+# show_animals: true               # saved animal visits
+# collection_only: false           # only your Collection
+# video_playback: buffered         # buffered (whole clip first) or streaming
+# title: Bird gallery
+```
+
+The card shows files through Home Assistant's media browser, so anyone who can
+see the dashboard can open them, as in **Media**.
 
 ## Species names
 

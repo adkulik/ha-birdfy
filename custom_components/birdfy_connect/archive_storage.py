@@ -5,6 +5,9 @@ Layout, below Home Assistant's media folder or a network share in it:
     birdfy/photos/<camera>/<day>/<HHMMSS>_<label>_<12 hex>/<16 hex>.<ext>
     birdfy/videos/<camera>/<day>/<HHMMSS>_<label>_<12 hex>/<16 hex>.mp4
 
+Files saved to the Collection keep the same layout below birdfy/photos/collection (or
+videos/collection); the limits never delete them.
+
 <camera> is a short one-way ID, so serial numbers never appear in paths. Only files
 whose folders and names match this exactly are ever counted, moved or deleted.
 Everything here runs in the executor: it only touches the file system.
@@ -824,3 +827,127 @@ def discard(root: Path, temporary: Path) -> None:
     if storage_available(root) and not _linked(root, temporary.parent):
         temporary.unlink(missing_ok=True)
         tidy(temporary.parent, root)
+
+
+# The Collection and the gallery --------------------------------------------------------
+
+
+def collected(root: Path, relative: str) -> bool:
+    """Where a saved file is now: True in the Collection, False outside it.
+
+    relative is its place outside the Collection, "<camera>/<day>/<visit>/<file>".
+    Raises FileNotFoundError if it's in neither, ValueError for a link.
+    """
+    require_storage(root)
+    inside, outside = root / COLLECTION / relative, root / relative
+    if _linked(root, inside.parent) or _linked(root, outside.parent):
+        raise ValueError("A link in the archive folder")
+    if plain_file(inside):
+        return True
+    if plain_file(outside):
+        return False
+    require_storage(root)  # not there because the share just went away?
+    raise FileNotFoundError(relative)
+
+
+def collect(root: Path, relative: str, into: bool) -> None:
+    """Move a saved file into the Collection (into=True) or back out of it.
+
+    Both places are on the same storage, so the file is renamed: instant, and never
+    half a file. Raises FileNotFoundError if it isn't where it should be, and
+    FileExistsError if the other place is taken.
+    """
+    require_storage(root)
+    inside, outside = root / COLLECTION / relative, root / relative
+    source, target = (outside, inside) if into else (inside, outside)
+    if _linked(root, source.parent) or _linked(root, target.parent):
+        raise ValueError("A link in the archive folder")
+    if not plain_file(source):
+        raise FileNotFoundError(relative)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if _linked(root, target.parent):  # a link put in place meanwhile
+        raise ValueError("A link in the archive folder")
+    require_storage(root)
+    os.rename(source, target)
+    tidy(source.parent, root if into else root / COLLECTION)
+
+
+def past_limit(root: Path, extensions, relative: str, cutoff: str | None, limit: int, *,
+               cameras: Collection[str] | None = None, plan_cutoff: str | None = None) -> str | None:
+    """Whether the limits would delete this Collection file once taken out of it:
+    "age", "space" or None.
+
+    Age goes by cutoff; space by the files the limits would keep, which go by
+    plan_cutoff (the limits leave age aside until the clock is checked). While they
+    do, a file past both limits is "space": the next scan deletes it for that."""
+    require_storage(root)
+    kept = root / COLLECTION / relative
+    if _linked(root, kept.parent) or not plain_file(kept):
+        raise FileNotFoundError(relative)
+    old = bool(cutoff and _day(kept) < cutoff)
+    if old and plan_cutoff == cutoff:
+        return "age"
+    if not limit:
+        return "age" if old else None
+    # As the limits will see it: every file outside the Collection, plus this one.
+    _, retained = prune_plan(root, extensions, plan_cutoff, 0, cameras=cameras)
+    items = sorted([(path.relative_to(root), size) for path, size in retained]
+                   + [(Path(relative), kept.stat().st_size)], key=lambda item: _sort_key(item[0]))
+    total = sum(size for _, size in items)
+    for path, size in items:
+        if total <= limit:
+            break
+        if path == Path(relative):
+            return "space"
+        total -= size
+    return "age" if old else None
+
+
+def remove_saved(root: Path, relative: str) -> None:
+    """Delete one saved file outside the Collection, and the folders it leaves empty."""
+    require_storage(root)
+    path = root / relative
+    if _linked(root, path.parent) or not plain_file(path):
+        raise FileNotFoundError(relative)
+    path.unlink()
+    tidy(path.parent, root)
+
+
+def gallery_files(root: Path, extensions, *, cameras: Collection[str] | None = None,
+                  collection_only: bool = False) -> list[tuple[str, bool]]:
+    """The saved files the gallery shows, oldest first: each one's place outside the
+    Collection ("<camera>/<day>/<visit>/<file>"), and whether it's in the Collection."""
+    if _nothing_saved(root):
+        return []
+    kept = [(path.relative_to(root / COLLECTION).as_posix(), True)
+            for path in collection_files(root, extensions, cameras=cameras)]
+    if collection_only:
+        return kept
+    plain = [(path.relative_to(root).as_posix(), False) for path in archive_files(root, extensions, cameras=cameras)]
+    return sorted(plain + kept, key=lambda item: _sort_key(Path(item[0])))
+
+
+def poster(root: Path, visit: str, names: Collection[str]) -> str | None:
+    """A saved photo of a visit ("<camera>/<day>/<visit>"), as its path below root
+    (in the Collection or not), to show before its clip plays; None if there's none."""
+    if not storage_available(root):
+        return None
+    for place in (root / visit, root / COLLECTION / visit):
+        if _linked(root, place) or not place.is_dir():
+            continue
+        found = sorted(path for path in place.iterdir()
+                       if path.stem in names and path.suffix in PHOTO_EXTENSIONS and plain_file(path))
+        if found:
+            return found[0].relative_to(root).as_posix()
+    return None
+
+
+def media_path(root: Path) -> str | None:
+    """Where root is inside Home Assistant's media folder ("birdfy/photos" or
+    "<storage>/birdfy/photos"), for media source links; None if it isn't in it."""
+    try:
+        return root.relative_to(MEDIA).as_posix()
+    except ValueError:
+        return None

@@ -216,6 +216,7 @@ class BirdfyOptionsFlow(OptionsFlow):
         self._warned: set[tuple[str, str, str]] = set()
         self._error: str | None = None
         self._deleting: list[str] | None = None
+        self._delete_collection = False
         self._general: dict[str, Any] | None = None  # the General choices as the form showed them
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -608,14 +609,29 @@ class BirdfyOptionsFlow(OptionsFlow):
             return self.async_abort(reason="not_loaded")
         settings = self._options()
         cameras = await self._cameras()
-        amounts = {
+        saved = {
             kind: await self.hass.async_add_executor_job(
                 partial(archive_options.saved_amount, kind, settings, cameras=cameras))
             for kind in ("photo", "video")
         }
+        kept = {
+            kind: await self.hass.async_add_executor_job(
+                partial(archive_options.saved_amount, kind, settings, cameras=cameras, collection=True))
+            for kind in ("photo", "video")
+        }
+        amounts = saved
         errors: dict[str, str] = {}
         if user_input is not None:
             ticked = [kind for kind in ("photo", "video") if user_input.get(f"delete_{kind}s")]
+            collection = bool(user_input.get("delete_collection"))
+            if collection:
+                # The Collection's files too: counted and deleted along with the others.
+                amounts = {
+                    kind: None if saved[kind] is None or kept[kind] is None else (
+                        saved[kind][0] + kept[kind][0], saved[kind][1] + kept[kind][1], saved[kind][2],
+                        saved[kind][3] + kept[kind][3])
+                    for kind in ("photo", "video")
+                }
             if not ticked:
                 errors["base"] = "nothing_selected"
             elif any(kind in self._moves() for kind in ticked):
@@ -626,6 +642,7 @@ class BirdfyOptionsFlow(OptionsFlow):
                 errors["base"] = "nothing_to_delete"
             else:
                 self._deleting = [kind for kind in ticked if amounts[kind][0]]
+                self._delete_collection = collection
                 # Exactly the files counted here are deleted, and only at this location.
                 self._previewed = {kind: (amounts[kind][2], amounts[kind][3]) for kind in self._deleting}
                 self._placeholders = {f"{kind}s": _amount(amounts[kind][:2] if kind in self._deleting else (0, 0))
@@ -636,10 +653,13 @@ class BirdfyOptionsFlow(OptionsFlow):
             data_schema=vol.Schema({
                 vol.Required("delete_photos", default=False): BooleanSelector(),
                 vol.Required("delete_videos", default=False): BooleanSelector(),
+                vol.Required("delete_collection", default=False): BooleanSelector(),
             }),
             errors=errors,
-            description_placeholders={f"{kind}s": _amount(amounts[kind] and amounts[kind][:2])
-                                      for kind in ("photo", "video")},
+            description_placeholders={
+                **{f"{kind}s": _amount(saved[kind] and saved[kind][:2]) for kind in ("photo", "video")},
+                **{f"collection_{kind}s": _amount(kept[kind] and kept[kind][:2]) for kind in ("photo", "video")},
+            },
         )
 
     async def async_step_confirm_delete(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -659,7 +679,7 @@ class BirdfyOptionsFlow(OptionsFlow):
         archive = self._archive()
         if archive is None:
             return self.async_abort(reason="not_loaded")
-        results = await archive.async_delete_media(kinds, self._previewed)
+        results = await archive.async_delete_media(kinds, self._previewed, self._delete_collection)
         if any(result["status"] in ("changed", "moving") for result in results.values()):
             return self.async_abort(reason="delete_changed")  # nothing was deleted
         placeholders = {f"{kind}s": _amount((results[kind]["count"], results[kind]["bytes"]) if kind in results

@@ -62,6 +62,9 @@ from .const import (
     LOW_FREE_SPACE,
     STOP_FREE_SPACE,
 )
+from .gallery import Source, Visit, media_link
+from .history import _species_labels
+from .species import translate
 
 if TYPE_CHECKING:
     from .coordinator import BirdfyCoordinator
@@ -104,6 +107,7 @@ MOVE_SECONDS_PER_SCAN = 90
 # Applying the limits reads the whole archive. With nothing saved since and the same
 # limits, only this often (seconds): a share's disks aren't kept busy by every scan.
 IDLE_PRUNE_SECONDS = 6 * 3600
+GALLERY_SECONDS = 60  # the gallery's list of saved files is read again after this, at most
 # Deleting by age needs a clock that is right: it is checked against Birdfy's servers.
 CLOCK_TOLERANCE = timedelta(days=1)
 CLOCK_JUMP = timedelta(hours=1)
@@ -137,6 +141,10 @@ def _camera_of(relative: Any) -> str:
     """The camera folder of a saved file's path (relative to its location)."""
     parts = relative.parts
     return parts[1] if parts[0] == storage.COLLECTION and len(parts) > 1 else parts[0]
+
+
+class ArchiveBusy(Exception):
+    """Saved files are being moved, or the archive is stopping: try again later."""
 
 
 def _camera_claims(values: Any) -> dict[str, float]:
@@ -436,6 +444,10 @@ class MediaArchive:
         self._refused: dict[str, BirdfyEvent] = {}  # events whose links were refused: never cached again
         self._dropped_moves: list[str] = []  # stored moves into a location no longer chosen
         self._added: dict[str, list[int]] = {}  # files and bytes the last download saved
+        # The gallery's last list of saved files, by what it listed; and a count of the
+        # changes made here since (downloads, the limits, moves, the Collection, deleting).
+        self._gallery: dict[tuple[Any, ...], tuple[int, float, list[tuple[str, bool]]]] = {}
+        self._changes = 0
         # Nest box stories (when read, by the steady clock; the list) and what was read of each.
         self._stories: dict[str, tuple[float, list[Any]]] = {}
         self._moments: dict[tuple[str, str], _StoryRead] = {}
@@ -722,11 +734,7 @@ class MediaArchive:
                 changed = self._note_earlier(serial) or changed
         if changed:
             self._save_later()
-        now = dt_util.utcnow()
-        if self._server_skew and self._server_skew > timedelta():
-            # This clock is ahead of Birdfy's: the days count by Birdfy's, never deleting early.
-            now -= self._server_skew
-        today = dt_util.as_local(now).date()
+        today = self._today()
         try:
             moving = await self._continue_moves()
             for kind, settings in self.settings.items():
@@ -746,6 +754,13 @@ class MediaArchive:
                     self._save_later()
                 if not self.enabled and not any(self.active_move(kind) for kind in KINDS):
                     self._stop_timers()  # the move it ran for is done, and saving is off
+
+    def _today(self) -> Any:
+        now = dt_util.utcnow()
+        if self._server_skew and self._server_skew > timedelta():
+            # This clock is ahead of Birdfy's: the days count by Birdfy's, never deleting early.
+            now -= self._server_skew
+        return dt_util.as_local(now).date()
 
     async def _scan_kind(self, settings: ArchiveSettings, cutoff: str | None) -> None:
         kind = settings.kind
@@ -836,6 +851,7 @@ class MediaArchive:
                 storage.prune_media, settings.root, settings.extensions, cutoff, settings.limit, cameras=cameras,
             )
         self._pruned[settings.kind] = ((cutoff, cameras), time.monotonic())
+        self._changes += 1
         status.free = await self.hass.async_add_executor_job(storage.storage_free, settings.root)
         status.measured = True
 
@@ -1339,6 +1355,7 @@ class MediaArchive:
         return changed
 
     def _note_added(self, kind: str, size: int) -> None:
+        self._changes += 1
         added = self._added.setdefault(kind, [0, 0])
         added[0] += 1
         added[1] += size
@@ -1666,6 +1683,16 @@ class MediaArchive:
 
     async def _continue_moves(self) -> set[str]:
         """Carry on with any move of saved files; returns the kinds still moving."""
+        moving = any(self.active_move(kind) for kind in self.settings)
+        if moving:
+            self._changes += 1  # the gallery's list is read again, during the move and after it
+        try:
+            return await self._carry_on_moves()
+        finally:
+            if moving:
+                self._changes += 1
+
+    async def _carry_on_moves(self) -> set[str]:
         still: set[str] = set()
         for kind, settings in self.settings.items():
             move = self.active_move(kind)
@@ -1785,6 +1812,7 @@ class MediaArchive:
 
     async def async_delete_media(
         self, kinds: list[str], previewed: Mapping[str, tuple[str, list[str]]] | None = None,
+        collection: bool = False,
     ) -> dict[str, dict[str, Any]]:
         """Permanently delete the saved photos and/or videos at their current locations.
 
@@ -1793,6 +1821,7 @@ class MediaArchive:
         deleted). What was noted about the visits is kept, so they aren't downloaded
         again. With previewed (by kind: the location and the files the preview counted),
         only those files are deleted, and nothing if the location has changed since.
+        The Collection is deleted too only with collection=True.
         """
         results: dict[str, dict[str, Any]] = {}
         self._busy += 1
@@ -1816,7 +1845,7 @@ class MediaArchive:
                     self._forget_checks(settings, only)
                     try:
                         count, size = await self._locked_job(
-                            storage.delete_saved, settings.root, settings.extensions, False, only,
+                            storage.delete_saved, settings.root, settings.extensions, collection, only,
                             cameras=await self.async_own_cameras())
                         results[kind] = {"count": count, "bytes": size, "status": "done"}
                     except storage.PartlyDeleted as err:
@@ -1829,8 +1858,134 @@ class MediaArchive:
                             storage.archive_usage, settings.root, settings.extensions,
                             cameras=await self.async_own_cameras())
         finally:
+            self._changes += 1
             self._busy -= 1
         return results
+
+    # The gallery and the Collection --------------------------------------------------------
+
+    async def async_gallery(self, kind: str, language: str, collection_only: bool) -> Source:
+        """This account's saved files of one kind for the gallery, with its visits.
+
+        The list of files is kept for a minute, or until something changes here, so
+        paging and filtering don't read the whole storage each time.
+        """
+        settings = self.settings[kind]
+        cameras = await self.async_own_cameras()
+        key = (kind, str(settings.root), cameras, collection_only)
+        kept = self._gallery.get(key)
+        if kept is not None and kept[0] == self._changes and time.monotonic() - kept[1] < GALLERY_SECONDS:
+            files = kept[2]
+        else:
+            changes = self._changes
+            files = await self.hass.async_add_executor_job(partial(
+                storage.gallery_files, settings.root, settings.extensions, cameras=cameras,
+                collection_only=collection_only))
+            # Kept by the count from before the walk: a change during it makes the next
+            # request walk again.
+            self._gallery = {one: kept for one, kept in self._gallery.items() if kept[0] == self._changes}
+            self._gallery[key] = (changes, time.monotonic(), files)
+        return Source(
+            root=settings.root, photo_root=self.settings["photo"].root, files=files,
+            visits=self._gallery_visits(language), cameras={camera_folder(serial): serial for serial in self._serials()},
+        )
+
+    def _serials(self) -> set[str]:
+        serials = {key.split(":", 1)[0] for key in self._data["records"]}
+        if self._coordinator is not None:
+            serials |= set(self._coordinator.states)
+        return serials
+
+    def _gallery_visits(self, language: str) -> dict[str, Visit]:
+        """The saved visits by folder ("<camera>/<day>/<visit>"), named as the gallery shows them."""
+        history = self._coordinator.history if self._coordinator is not None else None
+        species: dict[str, dict[str, Any]] = {}
+        visits: dict[str, Visit] = {}
+        for key, record in self._data["records"].items():
+            folder = record.get("folder")
+            if not storage.valid_visit_folder(folder):
+                continue
+            serial, alarm_id = key.split(":", 1)
+            kind = record.get("kind")
+            label = str(record.get("label") or "")
+            if kind == "motion":
+                names: tuple[str, ...] = ()
+            elif kind == "animal":
+                names = tuple(n for n in [label[7:].replace("_", " ").strip()] if n)
+                names = tuple(name[:1].upper() + name[1:] for name in names)
+            else:
+                kind = "bird"
+                if serial not in species:
+                    species[serial] = dict(history.visit_ids(serial)) if history is not None else {}
+                labels = (species[serial].get(alarm_id) or {}).get("species") or []
+                names = tuple(dict.fromkeys(translate(name, language) for name in _species_labels(labels)))
+                if not names and label not in ("", "bird"):
+                    names = (translate(label.replace("_", " "), language),)
+            photos = tuple(name for name in record.get("photos", []) if isinstance(name, str))
+            visits[f"{camera_folder(serial)}/{folder}"] = Visit(kind, names, photos)
+        return visits
+
+    async def async_collection(self, kind: str, relative: str, save: bool, confirm: bool = False) -> dict[str, Any]:
+        """Save a saved file to the Collection, or take it back out.
+
+        Taking out a file the limits would then delete needs confirm; without it the
+        answer says why ("age" or "space") and nothing changes. Raises ValueError for a
+        file that isn't this account's, FileNotFoundError if it's gone, FileExistsError
+        if its other place is taken, ArchiveBusy while files are being moved, and
+        OSError if the storage doesn't answer.
+        """
+        settings = self.settings[kind]
+        if not storage.is_media_name(relative, settings.extensions):
+            raise ValueError("Not a saved file")
+        root = settings.root
+        # With saving off the limits don't run, so nothing taken out is deleted.
+        cutoff = settings.cutoff(self._today()) if settings.enabled else None
+        limit = settings.limit if settings.enabled else 0
+        async with self._files_lock:
+            if self._stopping or self._move_requested or self.active_move(kind):
+                raise ArchiveBusy
+            cameras = await self.async_own_cameras()
+            if relative.split("/", 1)[0] not in cameras:
+                raise ValueError("Another account's file")
+            if await self._locked_job(storage.collected, root, relative) == save:
+                place = f"{storage.COLLECTION}/{relative}" if save else relative
+                return {"collected": save, "deleted": False,
+                        "media_content_id": media_link(storage.media_path(root), place)}
+            reason = None
+            effective = self._age_cutoff(cutoff)  # what the limits use: no age while the clock is unchecked
+            if not save and (cutoff or limit):
+                reason = await self._locked_job(
+                    storage.past_limit, root, settings.extensions, relative, cutoff, limit, cameras=cameras,
+                    plan_cutoff=effective)
+                if reason and not confirm:
+                    return {"collected": True, "deleted": False, "confirm": reason,
+                            "days": settings.days, "limit_gb": round(limit / GIB, 1)}
+            # Counted before and after, as a move is: the gallery's list is read again
+            # whatever happens, and a listing taken meanwhile isn't kept.
+            self._changes += 1
+            try:
+                await self._locked_job(storage.collect, root, relative, save)
+                # The limits themselves run at the next scan (this file isn't counted as
+                # they last measured). Here only a confirmed file the limits would delete
+                # straight away is deleted: nothing else is, whoever asked.
+                self._pruned.pop(kind, None)
+                waiting = reason == "age" and effective is None
+                deleted = failed = False
+                if reason and not waiting:
+                    try:
+                        await self._locked_job(storage.remove_saved, root, relative)
+                        deleted = True
+                    except OSError:
+                        failed = True  # out of the Collection, but still there: the limits delete it later
+            finally:
+                self._changes += 1
+        answer: dict[str, Any] = {"collected": save, "deleted": deleted, "waiting_for_clock": waiting}
+        if failed:
+            answer["delete_failed"] = True
+        if not deleted:
+            place = f"{storage.COLLECTION}/{relative}" if save else relative
+            answer["media_content_id"] = media_link(storage.media_path(root), place)
+        return answer
 
     # Diagnostics -------------------------------------------------------------------------
 

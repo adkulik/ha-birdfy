@@ -9,10 +9,14 @@ The recap card (custom:birdfy-recap-card) shows the visit history of one or
 all cameras for a chosen period, the collage card (custom:birdfy-collage-card)
 an illustration of every species of a period, and the life list card
 (custom:birdfy-life-list-card) every species the history has seen.
+
+The gallery card (custom:birdfy-gallery-card) shows the saved photos and videos,
+and saves them to the Collection or takes them back out.
 """
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,13 +31,17 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .api import BirdfyError
+from .archive import ArchiveBusy
 from .const import DOMAIN
+from .gallery import build_index
 from .recap import build_collage, build_life_list, build_recap
 
 CARD_URL = f"/{DOMAIN}/birdfy-live-card.js"
 CARD_FILE = Path(__file__).parent / "frontend" / "birdfy-live-card.js"
 HISTORY_CARDS_URL = f"/{DOMAIN}/birdfy-history-cards.js"
 HISTORY_CARDS_FILE = Path(__file__).parent / "frontend" / "birdfy-history-cards.js"
+GALLERY_CARD_URL = f"/{DOMAIN}/birdfy-gallery-card.js"
+GALLERY_CARD_FILE = Path(__file__).parent / "frontend" / "birdfy-gallery-card.js"
 _SETUP_KEY = f"{DOMAIN}_frontend"
 
 
@@ -46,16 +54,20 @@ async def async_setup_frontend(hass: HomeAssistant, version: str) -> None:
         [
             StaticPathConfig(CARD_URL, str(CARD_FILE), cache_headers=False),
             StaticPathConfig(HISTORY_CARDS_URL, str(HISTORY_CARDS_FILE), cache_headers=False),
+            StaticPathConfig(GALLERY_CARD_URL, str(GALLERY_CARD_FILE), cache_headers=False),
         ]
     )
     if DATA_EXTRA_MODULE_URL in hass.data:  # the frontend is loaded (not in some test setups)
         add_extra_js_url(hass, f"{CARD_URL}?v={version}")
         add_extra_js_url(hass, f"{HISTORY_CARDS_URL}?v={version}")
+        add_extra_js_url(hass, f"{GALLERY_CARD_URL}?v={version}")
     websocket_api.async_register_command(hass, ws_live_session)
     websocket_api.async_register_command(hass, ws_visits)
     websocket_api.async_register_command(hass, ws_recap)
     websocket_api.async_register_command(hass, ws_life_list)
     websocket_api.async_register_command(hass, ws_collage)
+    websocket_api.async_register_command(hass, ws_gallery)
+    websocket_api.async_register_command(hass, ws_collection)
 
 
 def _camera_entity(hass: HomeAssistant, entity_id: str) -> Any:
@@ -299,3 +311,96 @@ async def ws_collage(
     collage["importing"] = importing
     collage["cameras"] = _camera_list(cameras)
     connection.send_result(msg["id"], collage)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/gallery",
+        vol.Required("kind"): vol.In(("photo", "video")),
+        vol.Optional("entity_id"): str,
+        vol.Optional("serial"): str,
+        vol.Optional("month", default=""): vol.Any("", vol.Match(r"^\d{4}-\d{2}$")),
+        vol.Optional("date", default=""): vol.Any("", vol.Match(r"^\d{4}-\d{2}-\d{2}$")),
+        vol.Optional("species", default=""): str,
+        vol.Optional("motion", default=True): bool,
+        vol.Optional("animals", default=True): bool,
+        vol.Optional("collection", default=False): bool,
+        vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0)),
+        vol.Optional("limit", default=24): vol.All(int, vol.Range(min=1, max=200)),
+    }
+)
+@websocket_api.async_response
+async def ws_gallery(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A page of the saved photos or videos, newest first, for one camera or all.
+
+    Every Birdfy account lists its own cameras' files. One whose storage doesn't
+    answer is left out, and "unavailable" says so.
+    """
+    if (found := _history_cameras(hass, connection, msg)) is None:
+        return
+    cameras, serial, _, language = found
+    sources = []
+    unavailable = False
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        try:
+            sources.append(await entry.runtime_data.archive.async_gallery(msg["kind"], language, msg["collection"]))
+        except OSError:
+            unavailable = True
+    result = await hass.async_add_executor_job(partial(
+        build_index, sources, video=msg["kind"] == "video", month=msg["month"], date=msg["date"],
+        species=msg["species"], serial=serial or "", motion=msg["motion"], animals=msg["animals"],
+        offset=msg["offset"], limit=msg["limit"],
+    ))
+    shown = set(result.pop("serials"))
+    result["cameras"] = [camera for camera in _camera_list(cameras) if camera["serial"] in shown]
+    result["serial"] = serial
+    result["unavailable"] = unavailable or result["unavailable"]
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/collection",
+        vol.Required("kind"): vol.In(("photo", "video")),
+        vol.Required("file"): str,
+        vol.Required("save"): bool,
+        vol.Optional("confirm", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_collection(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Save a gallery photo or video to the Collection, or take it back out.
+
+    Anyone who can see the dashboard can save and take out; only an administrator can
+    confirm taking out a file the limits then delete.
+    """
+    if msg["confirm"] and not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Only an administrator can delete saved media")
+        return
+    camera = msg["file"].split("/", 1)[0]
+    archive = None
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        if camera in await entry.runtime_data.archive.async_own_cameras():
+            archive = entry.runtime_data.archive
+            break
+    if archive is None:
+        connection.send_error(msg["id"], "not_found", "Not a saved Birdfy file")
+        return
+    try:
+        result = await archive.async_collection(msg["kind"], msg["file"], msg["save"], msg["confirm"])
+    except ArchiveBusy:
+        connection.send_error(msg["id"], "move_in_progress", "Saved files are being moved")
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_format", "Not a saved Birdfy file")
+    except FileNotFoundError:
+        connection.send_error(msg["id"], "not_found", "The file is no longer there")
+    except FileExistsError:
+        connection.send_error(msg["id"], "already_exists", "A file with that name is already there")
+    except OSError:
+        connection.send_error(msg["id"], "storage_unavailable", "The storage isn't answering")
+    else:
+        connection.send_result(msg["id"], result)
