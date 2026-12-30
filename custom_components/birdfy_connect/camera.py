@@ -218,6 +218,7 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
         if session.closed:
             await self._async_close(session)
             return
+        _LOGGER.debug("The relay answered the live view (lens %s)", self._sensor)
         send_message(WebRTCAnswer(answer))
         session.timer = self.hass.loop.call_later(
             MAX_SESSION_SECONDS, self.close_webrtc_session, session_id

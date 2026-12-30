@@ -150,7 +150,7 @@
       },
       "delete_media": {
         "title": "Delete saved media",
-        "description": "Saved photos: {photos}\nSaved videos: {videos}\nIn your Collection: {collection_photos} photos, {collection_videos} videos\n\nThis permanently deletes the saved files at their current locations. Visits already saved aren't downloaded again, and new visits are still saved while saving is on.",
+        "description": "Saved photos: {photos}\nSaved videos: {videos}\nPhotos in your Collection: {collection_photos}\nVideos in your Collection: {collection_videos}\n\nThis permanently deletes the saved files at their current locations. Visits already saved aren't downloaded again, and new visits are still saved while saving is on.",
         "data": {
           "delete_photos": "Delete saved photos",
           "delete_videos": "Delete saved videos",

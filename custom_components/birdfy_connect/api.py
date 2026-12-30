@@ -1993,6 +1993,7 @@ class BirdfyApi:
         )
         data = _unwrap(data) if isinstance(data, dict) else {}
         provider = data.get("provider")
+        _LOGGER.debug("Live card session (lens %s): provider=%s param=%s", sensor, provider, _shape(data.get("param")))
         if provider not in AGORA_PROVIDERS:
             return None
         param = data.get("param")
@@ -2036,6 +2037,7 @@ class BirdfyApi:
             provider = data.get("provider")
             session_key = data.get("sessionKey")
             if provider == "NV_RELAY" and session_key:
+                _LOGGER.debug("Live view over the relay (lens %s, asked for %s)", sensor, requested)
                 return str(session_key)
             _LOGGER.debug(
                 "Live start not usable (asked for %s): provider=%s keys=%s param=%s",

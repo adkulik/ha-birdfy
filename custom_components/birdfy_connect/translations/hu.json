@@ -150,14 +150,14 @@
       },
       "delete_media": {
         "title": "Mentett felvételek törlése",
-        "description": "Mentett fotók: {photos}\nMentett videók: {videos}\nA gyűjteményedben: {collection_photos} fotó, {collection_videos} videó\n\nEz véglegesen törli a mentett fájlokat a jelenlegi helyükről. A már mentett látogatások nem töltődnek le újra, az újakat pedig továbbra is menti, amíg a mentés be van kapcsolva.",
+        "description": "Mentett fotók: {photos}\nMentett videók: {videos}\nFotók a gyűjteményedben: {collection_photos}\nVideók a gyűjteményedben: {collection_videos}\n\nEz véglegesen törli a mentett fájlokat a jelenlegi helyükről. A már mentett látogatások nem töltődnek le újra, az újakat pedig továbbra is menti, amíg a mentés be van kapcsolva.",
         "data": {
           "delete_photos": "Mentett fotók törlése",
           "delete_videos": "Mentett videók törlése",
           "delete_collection": "A gyűjtemény törlése is"
         },
         "data_description": {
-          "delete_collection": "A galériakártyáról a gyűjteménybe mentett fotók és videók megmaradnak, hacsak ez nincs bekapcsolva."
+          "delete_collection": "A galéria kártyáján a gyűjteménybe mentett fotók és videók megmaradnak, hacsak ezt be nem kapcsolod."
         }
       },
       "confirm_delete": {
