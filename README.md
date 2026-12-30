@@ -31,6 +31,7 @@ For each camera on the account:
 | `sensor.<camera>_motion_events_today` | All motion events today, birds or not (disabled by default) |
 | `image.<camera>_last_visit_photo` | Photo of the last bird visit |
 | `image.<camera>_last_visit_photo_outside` | Nest boxes: the same visit from the outside camera |
+| `image.<camera>_last_visit_photo_close_up` | Dual-lens feeders: the same visit from the close-up lens |
 | `camera.<camera>_live_view` | Live view (main lens). Its still image is the last visit photo |
 | `camera.<camera>_live_view_second_lens` | Live view of the second lens. Created for known dual-lens models (Feeder 2 Pro); for models not yet known it is created disabled, so enable it if your camera has two lenses |
 | `sensor.<camera>_battery` | Battery level (%) |

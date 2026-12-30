@@ -286,11 +286,11 @@ def _own_photos_first(urls: list[str], event: BirdfyEvent) -> tuple[list[str], i
     return [url for _, _, url in sorted(keyed)], matched
 
 
-_STREAM_RE = re.compile(r"_(\d{1,2})\.mp4$", re.IGNORECASE)
+_STREAM_RE = re.compile(r"_(\d{1,2})\.(?:mp4|jpe?g)$", re.IGNORECASE)
 
 
 def stream_number(url: str) -> int:
-    """The lens number at the end of a clip's file name (unknown sorts last)."""
+    """The lens number at the end of a clip's or photo's file name (unknown sorts last)."""
     match = _STREAM_RE.search(url.split("?", 1)[0])
     return int(match.group(1)) if match else 99
 
@@ -1171,11 +1171,15 @@ class BirdfyApi:
         url = await self.async_get_event_picture_url(serial, event)
         return await self._async_download_photo(url) if url else None
 
-    async def async_get_outside_picture(self, event: BirdfyEvent) -> bytes | None:
-        """Download the photo of a nest box's outside camera, if the recording has one."""
-        outside = [url for url in event.story_files or [] if stream_number(url) == 1]
-        photos = _story_photos(outside)
-        return await self._async_download_photo(photos[0]) if photos else None
+    async def async_get_second_picture(self, serial: str, event: BirdfyEvent) -> bytes | None:
+        """Download a visit's photo from the second lens, if it has one.
+
+        That is the outside camera of a nest box and the close-up lens of a feeder.
+        """
+        for url in await self.async_get_event_picture_urls(serial, event):
+            if stream_number(url) == 1:
+                return await self._async_download_photo(url)
+        return None
 
     async def _async_download_photo(self, url: str) -> bytes | None:
         try:

@@ -64,8 +64,8 @@ class BirdfyDeviceState:
     initialized: bool = False
     photo: bytes | None = None
     photo_event: BirdfyEvent | None = None
-    outside_photo: bytes | None = None  # nest boxes: the second camera
-    outside_photo_event: BirdfyEvent | None = None
+    second_photo: bytes | None = None  # dual-lens cameras: the second lens
+    second_photo_event: BirdfyEvent | None = None
     photo_attempts: dict[str, int] = field(default_factory=dict)
     live_sessions: set[str] = field(default_factory=set)  # open live views in HA
     status: BirdfyStatus | None = None
@@ -318,9 +318,18 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         if photo:
             state.photo = photo
             state.photo_event = visit
-        if state.device.is_nest and (outside := await self.api.async_get_outside_picture(visit)):
-            state.outside_photo = outside
-            state.outside_photo_event = visit
+        if not state.device.is_dual_lens:
+            return
+        try:
+            second = await self.api.async_get_second_picture(state.device.serial, visit)
+        except BirdfyAuthError:
+            raise
+        except BirdfyError as err:
+            _LOGGER.debug("Could not fetch the second lens's photo: %s", err)
+            return
+        if second:
+            state.second_photo = second
+            state.second_photo_event = visit
 
     async def _async_update_status(self, state: BirdfyDeviceState) -> None:
         """Refresh the battery/Wi-Fi status now and then; failures keep the last value."""
