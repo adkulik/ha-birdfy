@@ -41,8 +41,8 @@
           "general": "Általános",
           "photos": "Fotók",
           "videos": "Videók",
-          "delete_media": "Mentett média törlése",
-          "stop_move": "Mentett média áthelyezésének leállítása"
+          "delete_media": "Mentett felvételek törlése",
+          "stop_move": "Mentett felvételek áthelyezésének leállítása"
         }
       },
       "general": {
@@ -55,7 +55,7 @@
       },
       "photos": {
         "title": "Fotók",
-        "description": "Mentsd el az egyes látogatások fotóit a Home Assistant médiamappájába, vagy egy hálózati tárhelyre, amelyet a Beállítások › Rendszer › Tárhely alatt adtál hozzá Média használattal. Szabad hely ({location}): {free}.\n\nA korlátok először a legrégebbi fotókat törlik, és a mentés szünetel, amíg 2 GB-nál kevesebb a szabad hely. A Home Assistant biztonsági mentései csak akkor tartalmazzák a médiamappát, ha a Média be van jelölve, ezért hagyd jelöletlenül, hogy a biztonsági mentések kicsik maradjanak. A hálózati tárhelyen lévő fájlok soha nem kerülnek a biztonsági mentésekbe.\n\nAki be tud jelentkezni ebbe a Home Assistantba, a médiaböngészőben megnyithatja a mentett fájlokat.",
+        "description": "A látogatások fotói a Home Assistant médiamappájába kerülnek, vagy egy hálózati tárhelyre, amelyet a Beállítások › Rendszer › Tárhely alatt „Médiatartalmak” céllal adtál hozzá. Szabad hely ({location}): {free}.\n\nA korlátok először a legrégebbi fotókat törlik, és a mentés szünetel, amíg 2 GB-nál kevesebb a szabad hely. A Home Assistant biztonsági mentései csak akkor tartalmazzák a médiamappát, ha a „Média” be van jelölve. Ha kis mentéseket szeretnél, ne jelöld be. A hálózati tárhelyen lévő fájlok soha nem kerülnek a biztonsági mentésekbe.\n\nAki be tud jelentkezni ebbe a Home Assistantba, a médiaböngészőben megnyithatja a mentett fájlokat.",
         "data": {
           "save_photos": "Fotók mentése",
           "photo_location": "Mentés helye",
@@ -65,14 +65,14 @@
           "save_animals": "Állatlátogatások mentése"
         },
         "data_description": {
-          "photo_location": "A nem Média használatra beállított hálózati tárhely nem választható.",
+          "photo_location": "Csak „Médiatartalmak” célú hálózati tárhely használható.",
           "save_motion": "Mozgás madár vagy állat nélkül. Ugyanazokba a napi mappákba kerül, de soha nem számít látogatásnak. A videókra is vonatkozik.",
           "save_animals": "Mókusok, macskák és más állatok. Soha nem számítanak madárlátogatásnak. A videókra is vonatkozik."
         }
       },
       "videos": {
         "title": "Videók",
-        "description": "Mentsd el az egyes látogatások videóit a Home Assistant médiamappájába, vagy egy hálózati tárhelyre, amelyet a Beállítások › Rendszer › Tárhely alatt adtál hozzá Média használattal. Szabad hely ({location}): {free}.\n\nA korlátok először a legrégebbi videókat törlik, és a mentés szünetel, amíg 2 GB-nál kevesebb a szabad hely. A Home Assistant biztonsági mentései csak akkor tartalmazzák a médiamappát, ha a Média be van jelölve, ezért hagyd jelöletlenül, hogy a biztonsági mentések kicsik maradjanak. A hálózati tárhelyen lévő fájlok soha nem kerülnek a biztonsági mentésekbe.\n\nAki be tud jelentkezni ebbe a Home Assistantba, a médiaböngészőben megnyithatja a mentett fájlokat.\n\nA mozgásesemények és az állatlátogatások mentése a Fotók oldalon állítható, és a videókra is vonatkozik.",
+        "description": "A látogatások videói a Home Assistant médiamappájába kerülnek, vagy egy hálózati tárhelyre, amelyet a Beállítások › Rendszer › Tárhely alatt „Médiatartalmak” céllal adtál hozzá. Szabad hely ({location}): {free}.\n\nA korlátok először a legrégebbi videókat törlik, és a mentés szünetel, amíg 2 GB-nál kevesebb a szabad hely. A Home Assistant biztonsági mentései csak akkor tartalmazzák a médiamappát, ha a „Média” be van jelölve. Ha kis mentéseket szeretnél, ne jelöld be. A hálózati tárhelyen lévő fájlok soha nem kerülnek a biztonsági mentésekbe.\n\nAki be tud jelentkezni ebbe a Home Assistantba, a médiaböngészőben megnyithatja a mentett fájlokat.\n\nA mozgásesemények és az állatlátogatások mentése a Fotók oldalon állítható, és a videókra is vonatkozik.",
         "data": {
           "save_videos": "Videók mentése",
           "video_location": "Mentés helye",
@@ -80,12 +80,12 @@
           "video_limit_gb": "Tárhelykorlát"
         },
         "data_description": {
-          "video_location": "A nem Média használatra beállított hálózati tárhely nem választható."
+          "video_location": "Csak „Médiatartalmak” célú hálózati tárhely használható."
         }
       },
       "move_files": {
         "title": "Áthelyezed a mentett fájlokat?",
-        "description": "{count} mentett fájl ({size}) van itt: {old}. Áthelyezed őket ide: {new}? Ott {free} szabad. Az áthelyezéshez mindegyiknek és még 2 GB-nak kell hely. A fájlok apránként, a háttérben kerülnek át, és az új letöltések addig várnak.",
+        "description": "{count} mentett fájl ({size}) van itt: {old}. Áthelyezed őket ide: {new}? Ott {free} szabad hely van. Az összes fájlnak el kell férnie úgy, hogy még 2 GB szabadon maradjon. A fájlok apránként, a háttérben kerülnek át, és az új letöltések addig várnak.",
         "menu_options": {
           "move_now": "Áthelyezés",
           "move_leave": "Maradjanak a helyükön",
@@ -94,7 +94,7 @@
       },
       "move_no_room": {
         "title": "Nincs elég hely a mentett fájlok áthelyezéséhez",
-        "description": "{count} mentett fájl ({size}) van itt: {old}, de a(z) {new} tárhelyen csak {free} szabad. Az áthelyezéshez mindegyiknek és még 2 GB-nak kell hely. Hagyd őket a helyükön, vagy menj vissza, és válassz másik helyet.",
+        "description": "{count} mentett fájl ({size}) van itt: {old}, de a(z) {new} tárhelyen csak {free} szabad hely van. Az összes fájlnak el kell férnie úgy, hogy még 2 GB szabadon maradjon. Hagyd őket a helyükön, vagy menj vissza, és válassz másik helyet.",
         "menu_options": {
           "move_leave": "Maradjanak a helyükön",
           "move_back": "Vissza"
@@ -102,7 +102,7 @@
       },
       "move_unreadable": {
         "title": "A mentett fájlok most nem helyezhetők át",
-        "description": "A(z) {place} tárhely most nem olvasható, így az esetleges mentett fájlok nem helyezhetők át innen: {old}. Ha folytatod, ott maradnak, és a korlátok, valamint a Mentett média törlése már nem vonatkozik rájuk. Menj vissza, és próbáld újra, ha a(z) {place} elérhető.",
+        "description": "A(z) {place} tárhely most nem olvasható, így az esetleges mentett fájlok nem helyezhetők át innen: {old}. Ha folytatod, ott maradnak, és a korlátok, valamint a „Mentett felvételek törlése” már nem vonatkoznak rájuk. Menj vissza, és próbáld újra, ha a(z) {place} elérhető.",
         "menu_options": {
           "move_leave": "Maradjanak a helyükön",
           "move_back": "Vissza"
@@ -110,7 +110,7 @@
       },
       "move_not_running": {
         "title": "A Birdfy nem fut",
-        "description": "{count} mentett fájl van itt: {old}. Csak akkor helyezhetők át, ha a Birdfy fut. Ha folytatod, ott maradnak, és a korlátok, valamint a Mentett média törlése már nem vonatkozik rájuk. Menj vissza, és próbáld újra, ha a Birdfy elindult.",
+        "description": "{count} mentett fájl van itt: {old}. Csak akkor helyezhetők át, ha a Birdfy fut. Ha folytatod, ott maradnak, és a korlátok, valamint a „Mentett felvételek törlése” már nem vonatkoznak rájuk. Menj vissza, és próbáld újra, ha a Birdfy elindult.",
         "menu_options": {
           "move_leave": "Maradjanak a helyükön",
           "move_back": "Vissza"
@@ -120,13 +120,13 @@
         "title": "Törlöd a mentett fájlokat?",
         "description": "Az új korlátok jelenleg {count} mentett fájlt ({size}) törölnének véglegesen, a legrégebbiekkel kezdve. Ez nem vonható vissza.",
         "menu_options": {
-          "apply_limits": "Törlés és mentés",
+          "apply_limits": "Fájlok törlése és a beállítások mentése",
           "cancel_limits": "Vissza"
         }
       },
       "companion_photos": {
         "title": "A Birdfy Local Archive is ment fotókat",
-        "description": "A Birdfy Local Archive is Birdfy fotók mentésére van beállítva, így ugyanazok a fotók kétszer töltődnének le. A Birdfy Local Archive fájljai a saját mappájában maradnak. Előbb kapcsold ki ott a fotók mentését, vagy mentsd őket mindkettővel.",
+        "description": "A Birdfy Local Archive is Birdfy-fotók mentésére van beállítva, így ugyanazok a fotók kétszer töltődnének le. A Birdfy Local Archive fájljai a saját mappájában maradnak. Előbb kapcsold ki ott a fotók mentését, vagy mentsd őket mindkettővel.",
         "menu_options": {
           "companion_continue": "Mentés mindkettővel",
           "companion_back": "Vissza"
@@ -134,14 +134,14 @@
       },
       "companion_videos": {
         "title": "A Birdfy Local Archive is ment videókat",
-        "description": "A Birdfy Local Archive is Birdfy videók mentésére van beállítva, így ugyanazok a videók kétszer töltődnének le. A Birdfy Local Archive fájljai a saját mappájában maradnak. Előbb kapcsold ki ott a videók mentését, vagy mentsd őket mindkettővel.",
+        "description": "A Birdfy Local Archive is Birdfy-videók mentésére van beállítva, így ugyanazok a videók kétszer töltődnének le. A Birdfy Local Archive fájljai a saját mappájában maradnak. Előbb kapcsold ki ott a videók mentését, vagy mentsd őket mindkettővel.",
         "menu_options": {
           "companion_continue": "Mentés mindkettővel",
           "companion_back": "Vissza"
         }
       },
       "stop_move": {
-        "title": "Leállítod a mentett média áthelyezését?",
+        "title": "Leállítod a mentett felvételek áthelyezését?",
         "description": "Eddig {moved} fájl került át. A már áthelyezett fájlok az új helyen maradnak, a többi ott, ahol volt.",
         "menu_options": {
           "stop_move_now": "Áthelyezés leállítása",
@@ -149,7 +149,7 @@
         }
       },
       "delete_media": {
-        "title": "Mentett média törlése",
+        "title": "Mentett felvételek törlése",
         "description": "Mentett fotók: {photos}\nMentett videók: {videos}\n\nEz véglegesen törli a mentett fájlokat a jelenlegi helyükről. A már mentett látogatások nem töltődnek le újra, az újakat pedig továbbra is menti, amíg a mentés be van kapcsolva.",
         "data": {
           "delete_photos": "Mentett fotók törlése",
@@ -157,7 +157,7 @@
         }
       },
       "confirm_delete": {
-        "title": "Végleges törlés?",
+        "title": "Véglegesen törlöd?",
         "description": "Fotók: {photos}\nVideók: {videos}\n\nEzek a fájlok véglegesen törlődnek. Ez nem vonható vissza.",
         "menu_options": {
           "delete_now": "Végleges törlés",
@@ -167,16 +167,17 @@
     },
     "error": {
       "invalid_choice": "Válassz a felsorolt értékek közül.",
-      "storage_not_media": "A(z) {storage} tárhely nincs Média használatra beállítva. Állítsd a használatát Médiára a Beállítások › Rendszer › Tárhely alatt, vagy válassz másik helyet.",
-      "low_free_space": "Csak {free} szabad itt: {location}. Tartsd alacsonyan a korlátokat, vagy válassz másik helyet. A beállítások megtartásához kattints újra a Küldés gombra.",
-      "share_limits": "A Birdfy a(z) {location} szabad helyét is figyeli, így emelheted a korlátokat, akár Megőrzés örökre és Nincs korlát értékig. A korlátok megtartásához kattints újra a Küldés gombra.",
+      "storage_not_media": "A(z) {storage} tárhely célja nem „Médiatartalmak”. Állítsd át a Beállítások › Rendszer › Tárhely alatt, vagy válassz másik helyet.",
+      "low_free_space": "Már csak {free} szabad hely van itt: {location}. Tartsd alacsonyan a korlátokat, vagy válassz másik helyet. A beállítások megtartásához kattints újra a „Mehet” gombra.",
+      "share_limits": "A Birdfy a(z) {location} szabad helyét is figyeli, így nyugodtan emelheted a korlátokat, akár „Örökre” és „Nincs korlát” értékre is. A korlátok megtartásához kattints újra a „Mehet” gombra.",
       "storage_unreadable": "A mentett fájlok most nem olvashatók, így nem ellenőrizhető, mit törölnének az új korlátok. Próbáld újra később.",
       "move_in_progress": "A mentett fájlok áthelyezése még tart. Várd meg a végét, vagy állítsd le a beállítások menüjében, mielőtt másik helyet választasz.",
       "nothing_selected": "Válassz fotókat, videókat vagy mindkettőt.",
       "delete_while_moving": "A mentett fájlok áthelyezése folyamatban van. Várd meg a végét, vagy előbb állítsd le.",
       "delete_unreadable": "A tárhely most nem olvasható. Próbáld újra később.",
       "nothing_to_delete": "Nincs törölhető mentett fájl.",
-      "storage_not_found": "A(z) {storage} tárhely most nem szerepel a Home Assistant tárhelyei között. Próbáld újra később, vagy válassz másik helyet."
+      "storage_not_found": "A(z) {storage} tárhely most nem szerepel a Home Assistant tárhelyei között. Próbáld újra később, vagy válassz másik helyet.",
+      "no_media_folder": "A Home Assistant médiamappája nem létezik vagy nem írható, ezért ide nem lehet menteni. Ha a Home Assistant konténerben fut, csatolj egy mappát a /media helyre, vagy válassz másik helyet."
     },
     "abort": {
       "nothing_to_confirm": "Nincs mit megerősíteni. Nyisd meg újra a beállításokat.",
@@ -185,7 +186,7 @@
       "move_stopped": "Az áthelyezés leállt.",
       "move_finished": "Az áthelyezés már befejeződött.",
       "media_deleted": "Törölve. Fotók: {photos}. Videók: {videos}.",
-      "media_partly_deleted": "A tárhely menet közben nem válaszolt, ezért néhány fájl megmaradt. Törölt fotók: {photos}. Törölt videók: {videos}.",
+      "media_partly_deleted": "A tárhely törlés közben elérhetetlenné vált, ezért néhány fájl megmaradt. Törölt fotók: {photos}. Törölt videók: {videos}.",
       "media_not_deleted": "Nem történt törlés: a fájlok már nem voltak meg, vagy a tárhely nem volt elérhető.",
       "delete_changed": "Közben megváltozott a beállítás, vagy áthelyezés indult, ezért nem történt törlés. Nyisd meg újra a beállításokat."
     }
@@ -210,7 +211,7 @@
         "180": "180 nap",
         "365": "1 év",
         "730": "2 év",
-        "0": "Megőrzés örökre"
+        "0": "Örökre"
       }
     },
     "archive_limit": {
@@ -375,33 +376,33 @@
   },
   "issues": {
     "archive_low_space_photo": {
-      "title": "Kevés a szabad hely a Birdfy fotóknak",
-      "description": "Csak {free} szabad itt: {location}, ahová a Birdfy fotók kerülnek. 2 GB alatt a mentés szünetel. Szabadíts fel helyet, csökkentsd a korlátokat, vagy válassz másik helyet a Birdfy beállításaiban."
+      "title": "Kevés a szabad hely a Birdfy-fotóknak",
+      "description": "Már csak {free} szabad hely van itt: {location}, ahová a Birdfy-fotók kerülnek. 2 GB alatt a mentés szünetel. Szabadíts fel helyet, csökkentsd a korlátokat, vagy válassz másik helyet a Birdfy beállításaiban."
     },
     "archive_paused_photo": {
-      "title": "A Birdfy fotók mentése szünetel",
-      "description": "Csak {free} szabad itt: {location}, ezért a Birdfy fotók mentése szünetel. Magától folytatódik, ha 2 GB-nál több lesz szabad."
+      "title": "A Birdfy-fotók mentése szünetel",
+      "description": "Már csak {free} szabad hely van itt: {location}, ezért a Birdfy-fotók mentése szünetel. Magától folytatódik, ha 2 GB-nál több lesz szabad."
     },
     "archive_share_unavailable_photo": {
-      "title": "Nem érhető el a Birdfy fotók tárhelye",
-      "description": "A(z) {location} tárhely, ahová a Birdfy fotók kerülnek, egy napja nem érhető el. Amint újra elérhető, a mentés folytatódik, a Birdfy-nál még meglévő látogatásokkal együtt."
+      "title": "Nem érhető el a Birdfy-fotók tárhelye",
+      "description": "A(z) {location} tárhely, ahová a Birdfy-fotók kerülnek, egy napja nem érhető el. Amint újra elérhető, a mentés folytatódik, és pótolja a Birdfynél még elérhető látogatásokat is."
     },
     "archive_low_space_video": {
-      "title": "Kevés a szabad hely a Birdfy videóknak",
-      "description": "Csak {free} szabad itt: {location}, ahová a Birdfy videók kerülnek. 2 GB alatt a mentés szünetel. Szabadíts fel helyet, csökkentsd a korlátokat, vagy válassz másik helyet a Birdfy beállításaiban."
+      "title": "Kevés a szabad hely a Birdfy-videóknak",
+      "description": "Már csak {free} szabad hely van itt: {location}, ahová a Birdfy-videók kerülnek. 2 GB alatt a mentés szünetel. Szabadíts fel helyet, csökkentsd a korlátokat, vagy válassz másik helyet a Birdfy beállításaiban."
     },
     "archive_paused_video": {
-      "title": "A Birdfy videók mentése szünetel",
-      "description": "Csak {free} szabad itt: {location}, ezért a Birdfy videók mentése szünetel. Magától folytatódik, ha 2 GB-nál több lesz szabad."
+      "title": "A Birdfy-videók mentése szünetel",
+      "description": "Már csak {free} szabad hely van itt: {location}, ezért a Birdfy-videók mentése szünetel. Magától folytatódik, ha 2 GB-nál több lesz szabad."
     },
     "archive_share_unavailable_video": {
-      "title": "Nem érhető el a Birdfy videók tárhelye",
-      "description": "A(z) {location} tárhely, ahová a Birdfy videók kerülnek, egy napja nem érhető el. Amint újra elérhető, a mentés folytatódik, a Birdfy-nál még meglévő látogatásokkal együtt."
+      "title": "Nem érhető el a Birdfy-videók tárhelye",
+      "description": "A(z) {location} tárhely, ahová a Birdfy-videók kerülnek, egy napja nem érhető el. Amint újra elérhető, a mentés folytatódik, és pótolja a Birdfynél még elérhető látogatásokat is."
     }
   },
   "exceptions": {
     "archive_title": {
-      "message": "Birdfy mentett média"
+      "message": "Mentett Birdfy-felvételek"
     },
     "archive_local": {
       "message": "Home Assistant"
@@ -428,13 +429,13 @@
       "message": "Nem történt áthelyezés: a(z) {old} és a(z) {new} ugyanaz a tárhely, így a mentett {media} már ott vannak."
     },
     "archive_move_done": {
-      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} ({size} másolva)."
+      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} (összesen {size})."
     },
     "archive_move_done_conflicts": {
-      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} ({size} másolva). A(z) {old} tárhelyen maradt fájlok: {conflicts}, mert ugyanilyen nevű, de eltérő fájl már van itt: {new}."
+      "message": "A mentett {media} áthelyezése kész innen: {old}, ide: {new}. Áthelyezett fájlok: {moved} (összesen {size}). A(z) {old} tárhelyen maradt fájlok: {conflicts}, mert ugyanilyen nevű, de eltérő fájl már van itt: {new}."
     },
     "archive_not_media": {
-      "message": "nincs Média használatra beállítva"
+      "message": "nem „Médiatartalmak” célú"
     }
   }
 }

@@ -570,3 +570,26 @@ async def test_saving_can_be_turned_off_where_storage_is_no_longer_media(hass, m
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], photos(save_photos=False, photo_location="backups"))
     assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+@pytest.mark.parametrize("kind", ["photos", "videos"])
+async def test_no_media_folder(hass, media, kind):
+    """A container without /media: saying nothing would look as if saving works."""
+    config = entry(hass)
+    one = kind[:-1]
+    page = {f"save_{kind}": True, f"{one}_location": archive_options.LOCAL, f"{one}_days": "7", f"{one}_limit_gb": "1"}
+    if kind == "photos":
+        page |= {"save_motion": False, "save_animals": False}
+    def free_space(path):
+        try:
+            return storage.storage_free(path)
+        except OSError:
+            return None
+
+    with patch.object(storage, "MEDIA", media / "missing"), patch.object(archive_options, "free_space", free_space):
+        result = await open_page(hass, config, kind)
+        result = await hass.config_entries.options.async_configure(result["flow_id"], page)
+        assert result["errors"] == {"base": "no_media_folder"}
+        # Leaving it off can still be saved.
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {**page, f"save_{kind}": False})
+        assert result["type"] is FlowResultType.CREATE_ENTRY

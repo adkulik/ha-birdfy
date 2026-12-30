@@ -1741,3 +1741,51 @@ def test_finish_move_retries_when_the_copy_is_gone(media, tmp_path_factory):
 
 def test_paths_are_paths():
     assert isinstance(storage.MEDIA, Path)
+
+
+async def test_idle_scans_do_not_read_the_whole_archive(hass, media):
+    api = AsyncMock()
+    api.async_get_event_picture_urls.side_effect = lambda serial, visit: [f"https://cdn/{visit.alarm_id}.jpg"]
+    archive = make(hass, {"save_photos": True}, api, session=Session({f"https://cdn/{one}.jpg": JPEG for one in "ab"}))
+    with patch.object(storage, "prune_media", wraps=storage.prune_media) as walk:
+        archive.observe(SERIAL, [event("a")])
+        await archive._scan()
+        assert walk.call_count == 2 and archive.status["photo"].count == 1  # before and after saving
+        for _ in range(3):
+            await archive._scan()
+        assert walk.call_count == 2 and archive.status["photo"].free
+        archive.observe(SERIAL, [event("b")])  # a new visit: once, after saving it
+        await archive._scan()
+        assert walk.call_count == 3 and archive.status["photo"].count == 2
+
+        # A new day, and now and then without a reason (files deleted by hand, say).
+        with patch.object(archive_module.ArchiveSettings, "cutoff", return_value="2020-01-01"):
+            await archive._scan()
+            await archive._scan()
+        assert walk.call_count == 4
+        await archive._scan()
+        with patch.object(archive_module, "IDLE_PRUNE_SECONDS", 0):
+            await archive._scan()
+        assert walk.call_count == 6
+
+        # And once the storage is back.
+        with patch.object(storage, "storage_available", return_value=False):
+            await archive._scan()
+        assert walk.call_count == 6
+        await archive._scan()
+        assert walk.call_count == 7
+
+
+async def test_expired_files_go_on_a_quiet_day(hass, media):
+    api = AsyncMock()
+    api.async_get_event_picture_urls.return_value = ["https://cdn/a.jpg"]
+    archive = make(hass, {"save_photos": True}, api, session=Session({"https://cdn/a.jpg": JPEG}))
+    archive.observe(SERIAL, [event("a")])
+    await archive._scan()
+    await archive._scan()
+    root = storage.archive_root("photo", None)
+    assert len(saved_files(root)) == 1
+    tomorrow = (dt_util.now().date() + timedelta(days=1)).isoformat()
+    with patch.object(archive_module.ArchiveSettings, "cutoff", return_value=tomorrow):
+        await archive._scan()
+    assert saved_files(root) == []
