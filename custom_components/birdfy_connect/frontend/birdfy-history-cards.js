@@ -1460,11 +1460,18 @@ class BirdfyLifeListCardEditor extends BirdfyHistoryCardEditor {
   }
 }
 
-if (!customElements.get("birdfy-life-list-card-editor")) {
-  customElements.define("birdfy-life-list-card-editor", BirdfyLifeListCardEditor);
+// Register a custom element, and once more when Home Assistant has started. Before
+// 2026.11 it can load this file before its app, which then swaps the element
+// registry for its own: cards registered until then "don't exist" (#79).
+function defineElement(tag, elementClass) {
+  const define = () => customElements.get(tag) || customElements.define(tag, elementClass);
+  define();
+  customElements.whenDefined("home-assistant").then(define);
 }
+
+defineElement("birdfy-life-list-card-editor", BirdfyLifeListCardEditor);
 if (!customElements.get("birdfy-life-list-card")) {
-  customElements.define("birdfy-life-list-card", BirdfyLifeListCard);
+  defineElement("birdfy-life-list-card", BirdfyLifeListCard);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: "birdfy-life-list-card",
@@ -1473,11 +1480,9 @@ if (!customElements.get("birdfy-life-list-card")) {
     preview: true,
   });
 }
-if (!customElements.get("birdfy-recap-card-editor")) {
-  customElements.define("birdfy-recap-card-editor", BirdfyRecapCardEditor);
-}
+defineElement("birdfy-recap-card-editor", BirdfyRecapCardEditor);
 if (!customElements.get("birdfy-recap-card")) {
-  customElements.define("birdfy-recap-card", BirdfyRecapCard);
+  defineElement("birdfy-recap-card", BirdfyRecapCard);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: "birdfy-recap-card",
@@ -1486,11 +1491,9 @@ if (!customElements.get("birdfy-recap-card")) {
     preview: true,
   });
 }
-if (!customElements.get("birdfy-collage-card-editor")) {
-  customElements.define("birdfy-collage-card-editor", BirdfyCollageCardEditor);
-}
+defineElement("birdfy-collage-card-editor", BirdfyCollageCardEditor);
 if (!customElements.get("birdfy-collage-card")) {
-  customElements.define("birdfy-collage-card", BirdfyCollageCard);
+  defineElement("birdfy-collage-card", BirdfyCollageCard);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: "birdfy-collage-card",
