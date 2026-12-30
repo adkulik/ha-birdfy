@@ -695,3 +695,77 @@ def test_animals_are_not_birds():
         assert (event.is_bird, event.is_animal) == (True, False)
     nothing = _seen(status="auto_nobirds")
     assert (nothing.is_bird, nothing.is_animal) == (False, False)
+
+
+class _Expiring:
+    """A session whose first token expires; `accepts` says which tokens still work."""
+
+    def __init__(self, accepts, status=403, message="ERR_USER_TOKEN_EXPIRE"):
+        self.accepts, self.status, self.message = accepts, status, message
+        self.logins = 0
+        self.requests = 0
+
+    def _answer(self, status, body):
+        from unittest.mock import AsyncMock, MagicMock
+
+        response = MagicMock(status=status, json=AsyncMock(return_value=body))
+        return MagicMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=False))
+
+    def post(self, url, **kwargs):
+        self.logins += 1
+        return self._answer(200, {"ret": 0, "token": f"t{self.logins}", "userID": 1})
+
+    def request(self, method, url, **kwargs):
+        self.requests += 1
+        if self.logins in self.accepts:
+            return self._answer(200, {"fine": True})
+        return self._answer(self.status, {"msg": self.message})
+
+
+def _api_with(session):
+    from custom_components.birdfy_connect.api import BirdfyApi
+
+    return BirdfyApi(session, "a@b.hu", "h", "u")
+
+
+async def test_expired_session_with_403_logs_in_again():
+    session = _Expiring(accepts={2})
+    assert await _api_with(session)._get("https://localweb.nvts.co/v1/x") == {"fine": True}
+    assert (session.logins, session.requests) == (2, 2)
+
+
+async def test_session_that_stays_expired_does_not_log_in_every_time(monkeypatch):
+    from custom_components.birdfy_connect import api as module
+    from custom_components.birdfy_connect.api import BirdfyAuthError, BirdfyError
+
+    clock = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    session = _Expiring(accepts=set())
+    api = _api_with(session)
+    for _ in range(5):
+        with pytest.raises(BirdfyError) as err:
+            await api._get("https://localweb.nvts.co/v1/x")
+        assert not isinstance(err.value, BirdfyAuthError)  # the password is not asked again
+        clock[0] += 60
+    assert session.logins == 2
+    clock[0] += 600
+    session.accepts = {3}
+    assert await api._get("https://localweb.nvts.co/v1/x") == {"fine": True}
+
+
+async def test_other_403_does_not_log_in():
+    from custom_components.birdfy_connect.api import BirdfyError
+
+    session = _Expiring(accepts=set(), message="ERR_NO_PERMISSION")
+    with pytest.raises(BirdfyError):
+        await _api_with(session)._get("https://localweb.nvts.co/v1/x")
+    assert session.logins == 1
+
+
+def test_nest_models():
+    from custom_components.birdfy_connect.api import BirdfyDevice
+
+    for code in ("N01", "O05"):
+        nest = BirdfyDevice(serial="S", name="Nest", raw={"productCode": code})
+        assert nest.is_nest and nest.is_dual_lens
+    assert not BirdfyDevice(serial="S", name="Feeder", raw={"productCode": "N11"}).is_nest

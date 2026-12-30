@@ -1050,7 +1050,7 @@ async def test_nest_recordings_count_as_visits(hass, caplog):
     caplog.set_level("DEBUG")
     assert await async_setup_component(hass, "media_source", {})
     nest = BirdfyDevice(serial="NEST1", name="Nest", raw={"productCode": "N01"})
-    empty = BirdfyDevice(serial="NEST2", name="Empty", raw={"productCode": "N01"})
+    empty = BirdfyDevice(serial="NEST2", name="Empty", raw={"productCode": "O05"})
     cdn = "https://cdn-nvs-eu-central-1-story.netvue.co/x"
     now = int(time.time() * 1000)
 

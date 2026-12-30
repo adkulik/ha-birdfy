@@ -332,6 +332,7 @@ for any Birdfy camera.
 | Birdfy Cam 4K | `Q95` | ✅ | ? |
 | Birdfy Feeder Metal | `O34`, `O20` | ✅ | ? |
 | Birdfy Nest (wooden nest box) | `N01` | ✅ (its Stories, thanks @grychofr) | ✅ inside camera, ? outside camera |
+| Birdfy Nest Duo | `O05` | 🧪 (its Stories, since v0.19.1) | ? |
 | Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).
