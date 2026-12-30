@@ -37,12 +37,157 @@
     "step": {
       "init": {
         "title": "Birdfy options",
+        "menu_options": {
+          "general": "General",
+          "photos": "Photos",
+          "videos": "Videos",
+          "delete_media": "Delete saved media",
+          "stop_move": "Stop moving saved media"
+        }
+      },
+      "general": {
+        "title": "General",
         "data": {
           "scan_interval": "Check for new visits every",
           "species_language": "Language of species names",
           "history_days": "Import earlier visits"
         }
+      },
+      "photos": {
+        "title": "Photos",
+        "description": "Save the photos of each visit in Home Assistant's media folder, or on network storage added in Settings › System › Storage with its usage set to Media. Free space on {location}: {free}.\n\nThe limits delete the oldest photos first, and saving pauses while less than 2 GB is free. Home Assistant backups include the media folder only when Media is ticked, so leave it unticked to keep backups small. Files on network storage are never in backups.\n\nAnyone who can sign in to this Home Assistant can open the saved files in the media browser.",
+        "data": {
+          "save_photos": "Save photos",
+          "photo_location": "Save to",
+          "photo_days": "Keep for",
+          "photo_limit_gb": "Space limit",
+          "save_motion": "Save motion events",
+          "save_animals": "Save animal visits"
+        },
+        "data_description": {
+          "photo_location": "Network storage set up for something other than Media can't be used.",
+          "save_motion": "Motion without a bird or an animal. Saved in the same day folders, but never counted as a visit. For videos too.",
+          "save_animals": "Squirrels, cats and other animals. Never counted as bird visits. For videos too."
+        }
+      },
+      "videos": {
+        "title": "Videos",
+        "description": "Save the videos of each visit in Home Assistant's media folder, or on network storage added in Settings › System › Storage with its usage set to Media. Free space on {location}: {free}.\n\nThe limits delete the oldest videos first, and saving pauses while less than 2 GB is free. Home Assistant backups include the media folder only when Media is ticked, so leave it unticked to keep backups small. Files on network storage are never in backups.\n\nAnyone who can sign in to this Home Assistant can open the saved files in the media browser.\n\nSaving motion events and animal visits is set on the Photos page, and applies to videos too.",
+        "data": {
+          "save_videos": "Save videos",
+          "video_location": "Save to",
+          "video_days": "Keep for",
+          "video_limit_gb": "Space limit"
+        },
+        "data_description": {
+          "video_location": "Network storage set up for something other than Media can't be used."
+        }
+      },
+      "move_files": {
+        "title": "Move the saved files?",
+        "description": "{count} saved files ({size}) are on {old}. Move them to {new}, where {free} is free? Moving needs room for all of them plus 2 GB. They're moved a little at a time in the background, and new downloads wait until it's done.",
+        "menu_options": {
+          "move_now": "Move them",
+          "move_leave": "Leave them where they are",
+          "move_back": "Back"
+        }
+      },
+      "move_no_room": {
+        "title": "Not enough room to move the saved files",
+        "description": "{count} saved files ({size}) are on {old}, but {new} has only {free} free. Moving needs room for all of them plus 2 GB. Leave them where they are, or go back and choose another location.",
+        "menu_options": {
+          "move_leave": "Leave them where they are",
+          "move_back": "Back"
+        }
+      },
+      "move_unreadable": {
+        "title": "The saved files can't be moved now",
+        "description": "{place} can't be read right now, so any saved files on {old} can't be moved. If you go on, they stay on {old} and are no longer managed by the limits or by Delete saved media. Go back and try again once {place} is available.",
+        "menu_options": {
+          "move_leave": "Leave them where they are",
+          "move_back": "Back"
+        }
+      },
+      "move_not_running": {
+        "title": "Birdfy isn't running",
+        "description": "{count} saved files are on {old}. They can only be moved while Birdfy is running. If you go on, they stay on {old} and are no longer managed by the limits or by Delete saved media. Go back and try again once Birdfy has started.",
+        "menu_options": {
+          "move_leave": "Leave them where they are",
+          "move_back": "Back"
+        }
+      },
+      "confirm_limits": {
+        "title": "Delete saved files?",
+        "description": "As things stand, the new limits will permanently delete {count} saved files ({size}), oldest first. This can't be undone.",
+        "menu_options": {
+          "apply_limits": "Delete them and save",
+          "cancel_limits": "Back"
+        }
+      },
+      "companion_photos": {
+        "title": "Birdfy Local Archive saves photos too",
+        "description": "Birdfy Local Archive is also set to save Birdfy photos, so the same photos would be downloaded twice. Its files stay in its own folder. Turn off saving photos in Birdfy Local Archive first, or save them in both.",
+        "menu_options": {
+          "companion_continue": "Save them in both",
+          "companion_back": "Back"
+        }
+      },
+      "companion_videos": {
+        "title": "Birdfy Local Archive saves videos too",
+        "description": "Birdfy Local Archive is also set to save Birdfy videos, so the same videos would be downloaded twice. Its files stay in its own folder. Turn off saving videos in Birdfy Local Archive first, or save them in both.",
+        "menu_options": {
+          "companion_continue": "Save them in both",
+          "companion_back": "Back"
+        }
+      },
+      "stop_move": {
+        "title": "Stop moving saved media?",
+        "description": "Files moved so far: {moved}. Files already moved stay at the new location; the rest stay where they were.",
+        "menu_options": {
+          "stop_move_now": "Stop moving",
+          "stop_move_back": "Back"
+        }
+      },
+      "delete_media": {
+        "title": "Delete saved media",
+        "description": "Saved photos: {photos}\nSaved videos: {videos}\n\nThis permanently deletes the saved files at their current locations. Visits already saved aren't downloaded again, and new visits are still saved while saving is on.",
+        "data": {
+          "delete_photos": "Delete saved photos",
+          "delete_videos": "Delete saved videos"
+        }
+      },
+      "confirm_delete": {
+        "title": "Delete permanently?",
+        "description": "Photos: {photos}\nVideos: {videos}\n\nThese files will be permanently deleted. This can't be undone.",
+        "menu_options": {
+          "delete_now": "Delete permanently",
+          "delete_cancel": "Back"
+        }
       }
+    },
+    "error": {
+      "invalid_choice": "Choose one of the listed values.",
+      "storage_not_media": "{storage} isn't set up for Media. Set its usage to Media in Settings › System › Storage, or choose another location.",
+      "low_free_space": "Only {free} is free on {location}. Keep the limits low, or choose another location. Select Submit again to keep these settings.",
+      "share_limits": "The free space on {location} is watched too, so you can raise the limits, up to Keep forever and No limit. Select Submit again to keep these limits.",
+      "storage_unreadable": "The saved files can't be read right now, so what the new limits would delete can't be checked. Try again later.",
+      "move_in_progress": "Saved files are still being moved. Wait until it's done, or stop it from the options menu, before choosing another location.",
+      "nothing_selected": "Choose photos, videos or both.",
+      "delete_while_moving": "Saved files are being moved. Wait until it's done, or stop the move first.",
+      "delete_unreadable": "The storage can't be read right now. Try again later.",
+      "nothing_to_delete": "There's nothing saved to delete.",
+      "storage_not_found": "{storage} isn't listed in Home Assistant's storage right now. Try again later, or choose another location."
+    },
+    "abort": {
+      "nothing_to_confirm": "Nothing to confirm. Open the options again.",
+      "settings_changed": "The options were changed elsewhere meanwhile, so nothing was saved. Open the options again.",
+      "not_loaded": "Birdfy isn't running right now. Try again once it has started.",
+      "move_stopped": "Moving was stopped.",
+      "move_finished": "The move had already finished.",
+      "media_deleted": "Deleted. Photos: {photos}. Videos: {videos}.",
+      "media_partly_deleted": "The storage stopped answering partway, so some files are still there. Deleted photos: {photos}. Deleted videos: {videos}.",
+      "media_not_deleted": "Nothing was deleted: the files were already gone, or the storage couldn't be reached.",
+      "delete_changed": "The options were changed, or a move started, meanwhile, so nothing was deleted. Open the options again."
     }
   },
   "selector": {
@@ -53,6 +198,33 @@
         "14": "14 days",
         "30": "30 days",
         "all": "All available visits"
+      }
+    },
+    "archive_days": {
+      "options": {
+        "7": "7 days",
+        "14": "14 days",
+        "30": "30 days",
+        "60": "60 days",
+        "90": "90 days",
+        "180": "180 days",
+        "365": "1 year",
+        "730": "2 years",
+        "0": "Keep forever"
+      }
+    },
+    "archive_limit": {
+      "options": {
+        "1": "1 GB",
+        "2": "2 GB",
+        "5": "5 GB",
+        "10": "10 GB",
+        "20": "20 GB",
+        "50": "50 GB",
+        "100": "100 GB",
+        "200": "200 GB",
+        "500": "500 GB",
+        "0": "No limit"
       }
     }
   },
@@ -196,6 +368,70 @@
     "came_online": {
       "name": "Feeder came back online",
       "description": "Triggers when one or more feeders are connected to the Birdfy cloud again."
+    }
+  },
+  "issues": {
+    "archive_low_space_photo": {
+      "title": "Little free space for Birdfy photos",
+      "description": "Only {free} is free on {location}, where Birdfy photos are saved. Saving pauses below 2 GB. Free some space, lower the limits, or choose another location in the Birdfy options."
+    },
+    "archive_paused_photo": {
+      "title": "Saving Birdfy photos is paused",
+      "description": "Only {free} is free on {location}, so no more Birdfy photos are saved. Saving carries on by itself once more than 2 GB is free."
+    },
+    "archive_share_unavailable_photo": {
+      "title": "Storage for Birdfy photos unavailable",
+      "description": "{location}, where Birdfy photos are saved, hasn't been reachable for a day. Photos are saved again once it's back, including visits Birdfy still has."
+    },
+    "archive_low_space_video": {
+      "title": "Little free space for Birdfy videos",
+      "description": "Only {free} is free on {location}, where Birdfy videos are saved. Saving pauses below 2 GB. Free some space, lower the limits, or choose another location in the Birdfy options."
+    },
+    "archive_paused_video": {
+      "title": "Saving Birdfy videos is paused",
+      "description": "Only {free} is free on {location}, so no more Birdfy videos are saved. Saving carries on by itself once more than 2 GB is free."
+    },
+    "archive_share_unavailable_video": {
+      "title": "Storage for Birdfy videos unavailable",
+      "description": "{location}, where Birdfy videos are saved, hasn't been reachable for a day. Videos are saved again once it's back, including visits Birdfy still has."
+    }
+  },
+  "exceptions": {
+    "archive_title": {
+      "message": "Birdfy saved media"
+    },
+    "archive_local": {
+      "message": "Home Assistant"
+    },
+    "archive_photos": {
+      "message": "photos"
+    },
+    "archive_videos": {
+      "message": "videos"
+    },
+    "archive_move_started": {
+      "message": "Moving saved {media} from {old} to {new}. They're moved a little at a time in the background, and new downloads wait until it's done. This notification is replaced when the move is finished."
+    },
+    "archive_move_stopped": {
+      "message": "Moving saved {media} was stopped. Files moved to {new}: {moved}; the rest are still on {old}."
+    },
+    "archive_move_unavailable": {
+      "message": "Moving saved {media} to {new} is waiting: {old} or {new} isn't answering. {moved} moved so far. It carries on by itself, or you can stop it in the Birdfy options."
+    },
+    "archive_move_no_room": {
+      "message": "Moving saved {media} to {new} is paused: too little free space is left there. {moved} moved so far; the rest are still on {old}. Free some space and it carries on by itself, or stop it in the Birdfy options."
+    },
+    "archive_move_same": {
+      "message": "Nothing was moved: {old} and {new} are the same storage, so the saved {media} are already there."
+    },
+    "archive_move_done": {
+      "message": "Moving saved {media} from {old} to {new} is done. Files moved: {moved} ({size} copied)."
+    },
+    "archive_move_done_conflicts": {
+      "message": "Moving saved {media} from {old} to {new} is done. Files moved: {moved} ({size} copied). Files left on {old}: {conflicts}, because a different file with the same name is already on {new}."
+    },
+    "archive_not_media": {
+      "message": "not set to Media"
     }
   }
 }

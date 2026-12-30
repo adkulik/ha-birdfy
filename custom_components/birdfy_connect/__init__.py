@@ -8,7 +8,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.loader import async_get_integration
 
+from . import archive_storage
 from .api import BirdfyApi
+from .archive import async_remove_archive
 from .const import CONF_PASSWORD_HASH, CONF_UDID, DOMAIN
 from .coordinator import BirdfyConfigEntry, BirdfyCoordinator
 from .frontend import async_setup_frontend
@@ -34,8 +36,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> bo
         entry.data[CONF_PASSWORD_HASH],
         entry.data[CONF_UDID],
     )
+    archive_storage.set_media_folder(hass.config.media_dirs.get("local"))
     coordinator = BirdfyCoordinator(hass, entry, api)
     await coordinator.history.async_load()
+    await coordinator.archive.async_load()
     await coordinator.async_load_species_names()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
@@ -52,6 +56,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> bo
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+    coordinator.archive.async_start(coordinator)
     return True
 
 
@@ -61,7 +66,10 @@ async def _async_reload(hass: HomeAssistant, entry: BirdfyConfigEntry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await entry.runtime_data.archive.async_stop()
+    return unloaded
 
 
 def _async_remove_unsupported_vicohome_entities(
@@ -87,5 +95,9 @@ def _async_remove_unsupported_vicohome_entities(
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: BirdfyConfigEntry) -> None:
-    """Delete the stored visit history when the integration is removed."""
+    """Delete the stored visit history when the integration is removed.
+
+    Saved photos and videos stay in the media folder.
+    """
     await async_remove_history(hass, entry.entry_id)
+    await async_remove_archive(hass, entry.entry_id)

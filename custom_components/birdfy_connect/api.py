@@ -1273,6 +1273,23 @@ class BirdfyApi:
             params["startKey"] = str(key)
         return sorted(moments.values(), key=lambda moment: moment.timestamp, reverse=True)
 
+    async def async_get_story_moments_page(
+        self, serial: str, story_id: str, key: str | None = None
+    ) -> tuple[list[BirdfyStoryMoment], str | None]:
+        """One page of a story's recordings, and the key of the next page (None at the end).
+
+        For reading a long story a page at a time; errors are raised, never skipped.
+        """
+        params: dict[str, Any] = {"serialNumber": serial, "storyId": story_id, "limit": STORY_PAGE_SIZE}
+        if key:
+            params["startKey"] = key
+        data = await self._async_story_get("moments/list", params)
+        moments = [m for m in map(BirdfyStoryMoment.from_api, data.get("moments") or []) if m]
+        following = data.get("startKey")
+        if isinstance(following, dict) and following:
+            following = json.dumps(following, separators=(",", ":"))
+        return moments, (str(following) if following else None)
+
     async def async_get_story_events(self, serial: str) -> list[BirdfyEvent] | None:
         """The latest recordings of a nest box as visits, newest first.
 

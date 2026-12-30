@@ -203,6 +203,7 @@ async def test_hungarian_entities(hass):
 
         # Switch to English in the options.
         result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "general"})
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {"scan_interval": 60, CONF_SPECIES_LANGUAGE: "en"})
         assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -339,6 +340,7 @@ async def test_german_entities(hass):
         assert photo.attributes["species_en"] == "Great Tit"
 
         result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "general"})
         values = [o["value"] for o in result["data_schema"].schema["species_language"].config["options"]]
         assert values[:2] == ["auto", "en"] and "de" in values and "hu" in values
         assert await hass.config_entries.async_unload(entry.entry_id)
@@ -1247,7 +1249,10 @@ async def test_visits_pushed_out_by_motion_events_are_kept(hass, cursors):
     p = "custom_components.birdfy_connect.api.BirdfyApi"
     patches = api_patch([]) + [
         patch(f"{p}.async_get_events", AsyncMock(side_effect=lambda *a, **k: all_events[:100])),
-        patch(f"{p}.async_get_event_page", AsyncMock(side_effect=page))]
+        patch(f"{p}.async_get_event_page", AsyncMock(side_effect=page)),
+        patch("custom_components.birdfy_connect.history.VisitHistory.observe", autospec=True,
+              side_effect=lambda history, serial, events: shown.extend(e.alarm_id for e in events))]
+    shown = []
     for x in patches:
         x.start()
     try:
@@ -1262,6 +1267,7 @@ async def test_visits_pushed_out_by_motion_events_are_kept(hass, cursors):
         assert hass.states.get("sensor.eteto_last_visitor").state == "Great Tit"
         assert state.find_event("v3") and state.photo == b"JPEG-v0"
         assert pages <= 5
+        assert {f"v{i}" for i in range(7)} <= set(shown)  # shown to the media archive too
 
         # A new visit, then another flood: both old and new stay, without more searching.
         searched = pages

@@ -115,8 +115,11 @@ not download historical images or videos or fire new-visit events.
 
 ## Visit videos
 
-Birdfy records a short clip of every visit. The integration does not download
-clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
+Birdfy records a short clip of every visit. Unless saving is turned on, the
+integration does not download clips; it fetches a fresh, short-lived link from
+Birdfy only when you play one.
+To keep clips and photos after Birdfy deletes them, turn on
+[saving photos and videos](#saving-photos-and-videos).
 
 - **Media browser:** Media → **Birdfy** → camera → **Videos** or **Photos** lists
   the recent visits of each camera (up to 50); click one to play the clip or
@@ -144,6 +147,76 @@ clips; it fetches a fresh, short-lived link from Birdfy only when you play one.
 
 Only visits from the last poll (the latest 100 motion events) and from today can
 be played.
+
+## Saving photos and videos
+
+Birdfy keeps photos and clips for a limited time (about 30 days on most plans).
+The integration can save them in Home Assistant, so they're kept as long as you
+choose, limited only by the space you give them. Saving is off until you turn it
+on, separately for photos and videos.
+
+**Turning it on:** Settings → Devices & services → Birdfy → **Configure** →
+**Photos** or **Videos**:
+
+| Option | Default | What it does |
+|---|---|---|
+| Save photos / Save videos | Off | Download the photos (every photo of a visit) or the clips (one per lens) of each visit |
+| Save motion events | Off | Also save motion events without a bird or an animal. On the Photos page; applies to videos too |
+| Save animal visits | Off | Also save visits by squirrels, cats and other animals. On the Photos page; applies to videos too |
+| Save to | Home Assistant | Home Assistant's media folder, or network storage (see below). Free space is shown beside each choice |
+| Keep for | 7 days | 7 days up to 2 years, or Keep forever |
+| Space limit | 1 GB | 1 GB up to 500 GB, or No limit |
+
+Photos and videos have their own location and limits. Motion events and animal
+visits are saved in the same day folders, named `…_motion_…` and `…_animal_…`,
+and never count as visits.
+
+**What gets saved:** new visits are saved in the background a minute or two after
+they show up, a few at a time. Earlier visits from the
+[visit history](#long-term-visit-statistics) that Birdfy still has are saved too,
+newest first, within the limits. Links are fetched fresh for every download and
+never stored. On nest boxes, recordings are found in their story.
+
+**Where:** in Home Assistant's media folder, under `birdfy/photos` and
+`birdfy/videos`, one folder per camera and day
+(`birdfy/photos/<camera>/2026-12-29/101500_House_Sparrow_<id>/…`). The camera
+folder has a short ID, never the serial number. Saved files appear in Media →
+**My media** → `birdfy` (on network storage, **My media** → the storage's name →
+`birdfy`).
+
+**Network storage (NAS):** add it in Settings → System → **Storage** with its
+usage set to **Media**, then choose it under Save to. Files go to
+`/media/<storage>/birdfy/…`. Storage set up for another usage is listed but
+can't be chosen. If the storage is unavailable, saving waits and carries on
+when it's back; after a day, a Repairs warning says so. With more than one Birdfy
+account, each one's limits, moves and Delete saved media only touch its own cameras' files.
+
+**Limits and free space:**
+
+- The limits delete the oldest files first. Deleting by age waits until the
+  clock has been checked against Birdfy's servers, so a wrong clock can't
+  delete anything.
+- Whatever the limits, saving pauses while less than 2 GB is free on the
+  storage. A Repairs warning appears below 4 GB, and choosing a location with
+  less than 16 GB free shows a warning first.
+- Lowering a limit, choosing another location or turning saving on first tells
+  you how many saved files the limits would delete as things stand, and asks.
+- **Changing the location** offers to move the saved files there. They're moved
+  a little at a time in the background, with a notification when it's done;
+  new downloads wait until then. You can stop a move from the options menu.
+- **Delete saved media** in the options menu permanently deletes the saved
+  photos, videos or both. Visits already saved aren't downloaded again.
+- Turning saving off stops new downloads and leaves the saved files alone, and
+  so does removing the integration.
+
+**Backups:** Home Assistant backups include the media folder only when **Media**
+is ticked, and then all of it. Leave Media unticked to keep backups small, or
+save to network storage: files there are never included in backups.
+
+**Birdfy Local Archive users:** if the companion integration is also set to save
+photos or videos, ha-birdfy asks before turning saving on, and Birdfy Local
+Archive shows a Repairs warning, since both would download the same media. Its
+saved files stay where they are, in its own folder; turn off saving there first.
 
 ## Visits card (photo slideshow)
 
@@ -261,7 +334,7 @@ cover every bird species of the world in 40+ languages, including German,
 French, Spanish, Italian, Dutch, Polish, Czech, Swedish, Japanese and Chinese.
 
 - By default the names follow the Home Assistant language. To pick another one,
-  open the integration → **Configure** → **Language of species names**. Choose
+  open the integration → **Configure** → **General** → **Language of species names**. Choose
   **English** to keep Birdfy's own names.
 - When Birdfy can tell the sex (*House Sparrow (male)*), it is translated too:
   *Moineau domestique (mâle)*, *Házi veréb (hím)*; languages without a word list
@@ -371,7 +444,12 @@ actions:
   of it, so only that hash is saved in the config entry. (MD5 is what the Birdfy
   service requires; treat the hash as sensitive anyway.)
 - Session tokens are kept in memory only and are never logged.
-- Diagnostics downloads redact email, serial numbers, IDs and URLs.
+- Diagnostics downloads redact email, serial numbers, IDs and URLs, and the
+  names of network storage.
+- Saved photos and videos are in Home Assistant's media folder (or on network
+  storage in it), so **anyone who can log in to this Home Assistant can open them**
+  in the media browser. Keep that in mind before saving motion events, which can
+  include people passing by.
 
 ## Installation (HACS)
 

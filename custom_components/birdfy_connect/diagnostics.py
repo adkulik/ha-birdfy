@@ -11,7 +11,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_EMAIL
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_PASSWORD_HASH, CONF_UDID
+from .const import CONF_PASSWORD_HASH, CONF_PHOTO_LOCATION, CONF_UDID, CONF_VIDEO_LOCATION
 from .coordinator import BirdfyConfigEntry
 
 TO_REDACT = {CONF_EMAIL, CONF_PASSWORD_HASH, CONF_UDID}
@@ -111,8 +111,13 @@ async def async_get_config_entry_diagnostics(
                 ),
             }
         )
+    options = dict(entry.options)
+    for key in (CONF_PHOTO_LOCATION, CONF_VIDEO_LOCATION):
+        if options.get(key):
+            options[key] = "**REDACTED**"  # the name of the user's network storage
     return {
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
-        "options": dict(entry.options),
+        "options": options,
+        "archive": coordinator.archive.diagnostics(),
         "devices": devices,
     }
