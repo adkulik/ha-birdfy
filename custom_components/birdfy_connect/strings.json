@@ -176,7 +176,8 @@
       "delete_while_moving": "Saved files are being moved. Wait until it's done, or stop the move first.",
       "delete_unreadable": "The storage can't be read right now. Try again later.",
       "nothing_to_delete": "There's nothing saved to delete.",
-      "storage_not_found": "{storage} isn't listed in Home Assistant's storage right now. Try again later, or choose another location."
+      "storage_not_found": "{storage} isn't listed in Home Assistant's storage right now. Try again later, or choose another location.",
+      "no_media_folder": "Home Assistant's media folder doesn't exist or can't be written to, so nothing can be saved there. If Home Assistant runs in a container, map a folder to /media, or choose another location."
     },
     "abort": {
       "nothing_to_confirm": "Nothing to confirm. Open the options again.",

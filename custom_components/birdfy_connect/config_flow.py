@@ -345,6 +345,9 @@ class BirdfyOptionsFlow(OptionsFlow):
                     return await self._show_page(kind, settings, errors, storage_name=location)
                 free = await self.hass.async_add_executor_job(
                     archive_options.free_space, archive_options.root(kind, location))
+                if result[names["save"]] and not location and free is None:
+                    # No media folder (a container without /media), or it can't be written to.
+                    return await self._show_page(kind, result, {"base": "no_media_folder"})
                 chosen = location != self._base[names["location"]] or (
                     result[names["save"]] and not self._base[names["save"]])
                 warning = None

@@ -101,6 +101,9 @@ STORY_LISTED_AFTER = 120  # seconds: by then a recording is listed in its story
 RETRY_DELAYS = (300, 900, 3600, 21600)
 SHARE_WARNING_AFTER = timedelta(days=1)
 MOVE_SECONDS_PER_SCAN = 90
+# Applying the limits reads the whole archive. With nothing saved since and the same
+# limits, only this often (seconds): a share's disks aren't kept busy by every scan.
+IDLE_PRUNE_SECONDS = 6 * 3600
 # Deleting by age needs a clock that is right: it is checked against Birdfy's servers.
 CLOCK_TOLERANCE = timedelta(days=1)
 CLOCK_JUMP = timedelta(hours=1)
@@ -420,6 +423,7 @@ class MediaArchive:
         self._move_requested = False  # the settings are about to reload the archive
         self._busy = 0  # deleting or stopping a move: no scan meanwhile
         self._leftovers_cleared: set[str] = set()
+        self._pruned: dict[str, tuple[tuple[Any, ...], float]] = {}  # what the limits last ran with, and when
         self._lookups = 0
         self._missed: set[str] = set()  # looked up and not found in this scan
         self._failed_stories: set[tuple[str, str]] = set()  # a page failed in this scan
@@ -429,8 +433,8 @@ class MediaArchive:
         self._dirty = False  # noted changes not yet written to the store
         self._move_saved = False  # a move was stored for the next archive: it owns the store now
         self._move_conflicts: dict[str, set[Any]] = {}  # files a move already found in conflict
-        self._refused: dict[str, BirdfyEvent] = {}
-        self._dropped_moves: list[str] = []  # stored moves into a location no longer chosen  # events whose links were refused: never cached again
+        self._refused: dict[str, BirdfyEvent] = {}  # events whose links were refused: never cached again
+        self._dropped_moves: list[str] = []  # stored moves into a location no longer chosen
         self._added: dict[str, list[int]] = {}  # files and bytes the last download saved
         # Nest box stories (when read, by the steady clock; the list) and what was read of each.
         self._stories: dict[str, tuple[float, list[Any]]] = {}
@@ -750,10 +754,14 @@ class MediaArchive:
         status.available = await self.hass.async_add_executor_job(storage.storage_available, root)
         if not status.available:
             self._leftovers_cleared.discard(kind)  # a download it lost may have left a file
+            self._pruned.pop(kind, None)
             return
         try:
             await self._clear_leftovers(settings)
-            await self._prune(settings, cutoff)
+            if await self._prune_due(settings, cutoff):
+                await self._prune(settings, cutoff)
+            else:
+                status.free = await self.hass.async_add_executor_job(storage.storage_free, root)
             await self._check_saved(settings)  # visits a scan cut short saved, before the limits ran
             if status.free is None or status.free < STOP_FREE_SPACE or not self._connected:
                 return
@@ -769,10 +777,12 @@ class MediaArchive:
                 await self._check_saved(settings)
         except asyncio.CancelledError:
             self._leftovers_cleared.discard(kind)  # a download cut short may have left a file
+            self._pruned.pop(kind, None)
             raise
         except OSError as err:
             # The storage stopped answering, or is about full: wait for the next scan.
             _LOGGER.debug("Birdfy %s archive is waiting: %s", kind, type(err).__name__)
+            self._pruned.pop(kind, None)
             self._leftovers_cleared.discard(kind)
             if isinstance(err, storage.NoRoom):
                 status.available = await self.hass.async_add_executor_job(storage.storage_available, root)
@@ -808,14 +818,24 @@ class MediaArchive:
         if skipped:
             _LOGGER.warning("Could not remove %s unfinished Birdfy %s download(s)", skipped, settings.kind)
 
+    async def _prune_due(self, settings: ArchiveSettings, cutoff: str | None) -> bool:
+        """Whether the limits may have something to do since they last ran."""
+        mark = f"{settings.kind}_check"
+        ran, when = self._pruned.get(settings.kind, (None, 0.0))
+        return (ran != (self._age_cutoff(cutoff), await self.async_own_cameras())
+                or time.monotonic() - when >= IDLE_PRUNE_SECONDS
+                or any(record.get(mark) for record in self._data["records"].values()))
+
     async def _prune(self, settings: ArchiveSettings, cutoff: str | None) -> None:
         """Apply the limits, and note the space used and free."""
         status = self.status[settings.kind]
+        cutoff = self._age_cutoff(cutoff)
         async with self._files_lock:
+            cameras = await self.async_own_cameras()
             status.size, status.count, status.oldest = await self._locked_job(
-                storage.prune_media, settings.root, settings.extensions, self._age_cutoff(cutoff), settings.limit,
-                cameras=await self.async_own_cameras(),
+                storage.prune_media, settings.root, settings.extensions, cutoff, settings.limit, cameras=cameras,
             )
+        self._pruned[settings.kind] = ((cutoff, cameras), time.monotonic())
         status.free = await self.hass.async_add_executor_job(storage.storage_free, settings.root)
         status.measured = True
 
@@ -1748,6 +1768,7 @@ class MediaArchive:
                 still.add(kind)
                 continue
             self._data["moves"].pop(kind, None)
+            self._pruned.pop(kind, None)  # the files moved here count from now on
             conflicts = len(self._move_conflicts.pop(kind, set()) & set(files))  # still at the old place
             self._dirty = True
             await self._store.async_save(self._data)
