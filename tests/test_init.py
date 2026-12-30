@@ -53,6 +53,7 @@ def api_patch(events):
         patch(f"{p}.async_get_events", AsyncMock(side_effect=lambda *a, **k: list(events))),
         patch(f"{p}.async_get_event_page", AsyncMock(return_value=([], None))),
         patch(f"{p}.async_get_event_picture", AsyncMock(side_effect=lambda sn, e: f"JPEG-{e.alarm_id}".encode())),
+        patch(f"{p}.async_get_outside_picture", AsyncMock(side_effect=lambda e: f"OUT-{e.alarm_id}".encode())),
     ]
 
 
@@ -1186,3 +1187,92 @@ async def test_animal_event(hass):
     finally:
         for p in patches:
             p.stop()
+
+
+async def test_nest_photo_of_each_camera_and_names(hass):
+    nest = BirdfyDevice(serial="NEST1", name="Nest", raw={"productCode": "O05"})
+    now = int(time.time() * 1000)
+
+    async def get(self, url, params=None):
+        if url.endswith("/detail"):
+            return {"enabled": True, "storyId": 7}
+        if url.endswith("/history/list"):
+            return {"stories": []}
+        return {"moments": [
+            {"eventTime": now - 1000, "objects": [{"desc": "nest"}], "eventFileList": []},
+            {"eventTime": now - 2000, "objects": [{"desc": "nest"}, {"desc": "Great Tit"}], "eventFileList": []}]}
+
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[nest, DEVICE])), patch(f"{p}._get", get)]
+    for x in patches:
+        x.start()
+    try:
+        entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+            CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "u"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        state = entry.runtime_data.states["NEST1"]
+        # "nest" is no species, but the recording still counts as a visit.
+        assert [v.species for v in state.recent_visits] == [[], ["Great Tit"]]
+        assert "nest" not in hass.states.get("sensor.nest_visits_today").attributes["species"]
+        for entity, expected in (("image.nest_last_visit_photo", b"JPEG-"), ("image.nest_last_visit_photo_outside", b"OUT-")):
+            image = hass.data["entity_components"]["image"].get_entity(entity)
+            assert await image.async_image() == expected + str(now - 1000).encode()
+        assert hass.states.get("image.eteto_last_visit_photo_outside") is None  # a feeder
+        cameras = hass.data["entity_components"]["camera"]
+        assert (await cameras.get_entity("camera.nest_live_view").async_camera_image()).startswith(b"JPEG-")
+        assert (await cameras.get_entity("camera.nest_live_view_second_lens").async_camera_image()).startswith(b"OUT-")
+        assert (await cameras.get_entity("camera.eteto_live_view_second_lens").async_camera_image()) is None
+    finally:
+        for x in patches:
+            x.stop()
+
+
+@pytest.mark.parametrize("cursors", [True, False])
+async def test_visits_pushed_out_by_motion_events_are_kept(hass, cursors):
+    """A windy night fills the list of 100 events; the day's visits stay (#76)."""
+    all_events = [ev(f"m{i}", None, 100 + i) for i in range(350)]
+    all_events += [ev(f"v{i}", "Great Tit", 1000 + i) for i in range(7)]
+    all_events += [ev(f"n{i}", None, 2000 + i) for i in range(40)]
+    pages = 0
+
+    async def page(serial, *, limit=100, cursor=None, start_ms=None, end_ms=None):
+        nonlocal pages
+        pages += 1
+        events = [e for e in all_events if int(e.timestamp * 1000) <= end_ms][cursor or 0:]
+        return events[:100], (cursor or 0) + 100 if cursors and len(events) > 100 else None
+
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch([]) + [
+        patch(f"{p}.async_get_events", AsyncMock(side_effect=lambda *a, **k: all_events[:100])),
+        patch(f"{p}.async_get_event_page", AsyncMock(side_effect=page))]
+    for x in patches:
+        x.start()
+    try:
+        entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+            CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "u"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        state = coordinator.states["SN123"]
+        assert [v.alarm_id for v in state.recent_visits] == [f"v{i}" for i in range(7)]
+        assert hass.states.get("sensor.eteto_last_visitor").state == "Great Tit"
+        assert state.find_event("v3") and state.photo == b"JPEG-v0"
+        assert pages <= 5
+
+        # A new visit, then another flood: both old and new stay, without more searching.
+        searched = pages
+        all_events.insert(0, ev("new", "Robin", 50))
+        await coordinator.async_refresh()
+        assert [v.alarm_id for v in state.new_visits] == ["new"]
+        all_events[:0] = [ev(f"x{i}", None, i / 10) for i in range(120)]
+        await coordinator.async_refresh()
+        assert state.new_visits == []
+        assert [v.alarm_id for v in state.recent_visits] == ["new", *(f"v{i}" for i in range(7))]
+        assert state.last_visit.alarm_id == "new" and pages == searched
+    finally:
+        for x in patches:
+            x.stop()

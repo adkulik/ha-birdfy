@@ -120,6 +120,9 @@
     "image": {
       "last_visit_photo": {
         "name": "Last visit photo"
+      },
+      "last_visit_photo_outside": {
+        "name": "Last visit photo (outside)"
       }
     },
     "camera": {

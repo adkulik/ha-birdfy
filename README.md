@@ -30,6 +30,7 @@ For each camera on the account:
 | `sensor.<camera>_total_visits` | Persistent visit count, species counts and first/last seen times, with daily, monthly and hourly totals |
 | `sensor.<camera>_motion_events_today` | All motion events today, birds or not (disabled by default) |
 | `image.<camera>_last_visit_photo` | Photo of the last bird visit |
+| `image.<camera>_last_visit_photo_outside` | Nest boxes: the same visit from the outside camera |
 | `camera.<camera>_live_view` | Live view (main lens). Its still image is the last visit photo |
 | `camera.<camera>_live_view_second_lens` | Live view of the second lens. Created for known dual-lens models (Feeder 2 Pro); for models not yet known it is created disabled, so enable it if your camera has two lenses |
 | `sensor.<camera>_battery` | Battery level (%) |
@@ -324,7 +325,7 @@ for any Birdfy camera.
 
 | Model | Product code | Visits, photos, videos, battery | Live view |
 |---|---|---|---|
-| Birdfy Feeder 2 Pro (dual lens) | `N11` | ✅ | ✅ both lenses, built-in player and card |
+| Birdfy Feeder 2 Pro (dual lens) | `N11`, `O22` | ✅ | ✅ both lenses, built-in player and card |
 | Birdfy Feeder (original) | `O32` | ✅ | ✅ Birdfy live card (Agora) |
 | Birdfy Feeder Bamboo Mini | `O01` | ✅ (no charging state or battery temperature) | ✅ Birdfy live card (VicoHome) |
 | Birdfy Feeder | `L14` | ✅ | 🧪 Birdfy live card (VicoHome, experimental) |
@@ -332,7 +333,8 @@ for any Birdfy camera.
 | Birdfy Cam 4K | `Q95` | ✅ | ? |
 | Birdfy Feeder Metal | `O34`, `O20` | ✅ | ? |
 | Birdfy Nest (wooden nest box) | `N01` | ✅ (its Stories, thanks @grychofr) | ✅ inside camera, ? outside camera |
-| Birdfy Nest Duo | `O05` | 🧪 (its Stories, since v0.19.1) | ? |
+| Birdfy Nest Duo | `O05` | ✅ (its Stories, thanks @XTreMe2k6) | ✅ inside and outside camera |
+| Birdfy Feeder Bamboo | `N05` | ✅ | ? |
 | Other models | | ✅ most likely | Try the card; please [open an issue](https://github.com/adkulik/ha-birdfy/issues) with your product code |
 
 You'll find your product code in the integration's diagnostics (`productCode`).

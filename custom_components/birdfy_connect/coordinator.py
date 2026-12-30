@@ -30,6 +30,10 @@ from .const import (
     DEVICE_REFRESH_INTERVAL,
     DOMAIN,
     EVENT_FETCH_LIMIT,
+    OLDER_VISITS_ENOUGH,
+    OLDER_VISITS_KEPT,
+    OLDER_VISITS_PAGES,
+    OLDER_VISITS_WANTED,
     STATUS_OUTDATED_AFTER,
     STATUS_REFRESH_INTERVAL,
 )
@@ -51,6 +55,8 @@ class BirdfyDeviceState:
     # Species (in English) of the new visits that the saved history didn't have, by event ID.
     new_species: dict[str, list[str]] = field(default_factory=dict)
     recent_events: list[BirdfyEvent] = field(default_factory=list)
+    # Visits that many later motion events pushed out of the recent ones, newest first.
+    older_visits: list[BirdfyEvent] = field(default_factory=list)
     today: date | None = None
     today_visits: dict[str, BirdfyEvent] = field(default_factory=dict)
     today_motion_ids: set[str] = field(default_factory=set)
@@ -58,6 +64,8 @@ class BirdfyDeviceState:
     initialized: bool = False
     photo: bytes | None = None
     photo_event: BirdfyEvent | None = None
+    outside_photo: bytes | None = None  # nest boxes: the second camera
+    outside_photo_event: BirdfyEvent | None = None
     photo_attempts: dict[str, int] = field(default_factory=dict)
     live_sessions: set[str] = field(default_factory=set)  # open live views in HA
     status: BirdfyStatus | None = None
@@ -82,9 +90,14 @@ class BirdfyDeviceState:
     def motion_events_today(self) -> int:
         return len(self.today_motion_ids)
 
+    @property
+    def recent_visits(self) -> list[BirdfyEvent]:
+        """The latest visits, newest first."""
+        return [event for event in self.recent_events if event.is_bird] + self.older_visits
+
     def find_event(self, alarm_id: str) -> BirdfyEvent | None:
         """A recent event (from the last poll or today's visits) by its ID."""
-        for event in self.recent_events:
+        for event in (*self.recent_events, *self.older_visits):
             if event.alarm_id == alarm_id:
                 return event
         return self.today_visits.get(alarm_id)
@@ -190,9 +203,10 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
 
     async def _async_update_device(self, state: BirdfyDeviceState) -> None:
         events = await self._async_get_events(state)
-        await self.history.async_update(self.api, state.device.serial, events)
+        await self.history.async_update(self.api, state.device.serial, events, state.device.is_nest)
+        await self._async_keep_older_visits(state, events)
         state.recent_events = events
-        visits = [e for e in events if e.is_bird]
+        visits = state.recent_visits
 
         today = dt_util.now().date()
         if state.today != today:
@@ -204,6 +218,9 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
                 state.today_motion_ids.add(event.alarm_id)
                 if event.is_bird:
                     state.today_visits[event.alarm_id] = event
+        for visit in state.older_visits:
+            if _local_date(visit.timestamp) == today:
+                state.today_visits.setdefault(visit.alarm_id, visit)
 
         if state.initialized:
             # Oldest first, so automations see visits in the order they happened.
@@ -233,6 +250,56 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
                 state.new_visits[-1].species,
             )
 
+    async def _async_keep_older_visits(self, state: BirdfyDeviceState, events: list[BirdfyEvent]) -> None:
+        """Keep visits that motion events pushed out of the recent list (wind at night, for example)."""
+        if state.device.is_nest or len(events) < EVENT_FETCH_LIMIT:
+            state.older_visits = []  # the list has everything
+            return
+        if not state.initialized:
+            state.older_visits = await self._async_find_older_visits(state, events)
+            return
+        recent = {event.alarm_id for event in events}
+        oldest = min(event.timestamp for event in events)
+        expired = dt_util.utcnow().timestamp() - OLDER_VISITS_KEPT.total_seconds()
+        room = max(0, OLDER_VISITS_WANTED - sum(event.is_bird for event in events))
+        state.older_visits = [
+            visit
+            for visit in state.recent_visits
+            if visit.alarm_id not in recent and expired < visit.timestamp <= oldest
+        ][:room]
+
+    async def _async_find_older_visits(
+        self, state: BirdfyDeviceState, events: list[BirdfyEvent]
+    ) -> list[BirdfyEvent]:
+        """After a start: look a few pages further back if there are hardly any visits."""
+        found: dict[str, BirdfyEvent] = {}
+        known = {event.alarm_id for event in events}
+        have = sum(event.is_bird for event in events)
+        if have >= OLDER_VISITS_ENOUGH:
+            return []
+        end = int(min(event.timestamp for event in events) * 1000)
+        cursor = None
+        for _ in range(OLDER_VISITS_PAGES):
+            try:
+                page, following = await self.api.async_get_event_page(
+                    state.device.serial, cursor=cursor, end_ms=end)
+            except BirdfyAuthError:
+                raise
+            except BirdfyError as err:
+                _LOGGER.debug("%s: could not look for older visits: %s", state.device.name, err)
+                break
+            found.update((e.alarm_id, e) for e in page if e.is_bird and e.alarm_id not in known)
+            if not page or have + len(found) >= OLDER_VISITS_ENOUGH:
+                break
+            oldest = int(min(event.timestamp for event in page) * 1000)
+            if following and following != cursor:
+                cursor = following
+            elif cursor is None and oldest < end:
+                end = oldest  # a camera without cursors: step the window back
+            else:
+                break
+        return sorted(found.values(), key=lambda visit: visit.timestamp, reverse=True)
+
     async def _async_update_photo(self, state: BirdfyDeviceState, visit: BirdfyEvent) -> None:
         """Download the photo of the latest visit once (a few tries at most)."""
         if state.photo_event and state.photo_event.alarm_id == visit.alarm_id:
@@ -251,6 +318,9 @@ class BirdfyCoordinator(DataUpdateCoordinator[dict[str, BirdfyDeviceState]]):
         if photo:
             state.photo = photo
             state.photo_event = visit
+        if state.device.is_nest and (outside := await self.api.async_get_outside_picture(visit)):
+            state.outside_photo = outside
+            state.outside_photo_event = visit
 
     async def _async_update_status(self, state: BirdfyDeviceState) -> None:
         """Refresh the battery/Wi-Fi status now and then; failures keep the last value."""

@@ -324,7 +324,7 @@ async def test_media_of_an_earlier_visit(hass):
     coordinator = SimpleNamespace(
         api=SimpleNamespace(async_get_event_page=page),
         history=SimpleNamespace(visit_ids=lambda serial: [("a", visit(1000, "Wren")), ("c", visit(1000, "Wren"))]))
-    state = SimpleNamespace(find_event=lambda one: None, device=SimpleNamespace(serial="SN1"))
+    state = SimpleNamespace(find_event=lambda one: None, device=SimpleNamespace(serial="SN1", is_nest=False))
     assert await _async_find_event(coordinator, state, "a") is found
     page.assert_awaited_once_with("SN1", start_ms=940_000, end_ms=1_060_000)
     for unknown in ("c", "x"):  # no longer at Birdfy; never in the history
