@@ -64,8 +64,10 @@ async def _async_find_event(
     if visit is None:
         raise Unresolvable("This visit is no longer in the recent list")
     moment = int(visit["timestamp"] * 1000)
+    api = coordinator.api
+    get_page = api.async_get_story_page if state.device.is_nest else api.async_get_event_page
     try:
-        events, _ = await coordinator.api.async_get_event_page(
+        events, _ = await get_page(
             serial, start_ms=moment - 60_000, end_ms=moment + 60_000
         )
     except BirdfyError as err:
@@ -227,7 +229,7 @@ class BirdfyMediaSource(MediaSource):
         self, coordinator: BirdfyCoordinator, state: BirdfyDeviceState, photos: bool
     ) -> BrowseMediaSource:
         serial = state.device.serial
-        visits = [e for e in state.recent_events if e.is_bird][:BROWSE_LIMIT]
+        visits = state.recent_visits[:BROWSE_LIMIT]
         children = []
         for event in visits:
             when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))

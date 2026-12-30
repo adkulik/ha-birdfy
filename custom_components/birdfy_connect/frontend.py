@@ -112,9 +112,7 @@ async def ws_visits(
     state = entity.state_data
     today = dt_util.now().date()
     visits = []
-    for event in state.recent_events:
-        if not event.is_bird:
-            continue
+    for event in state.recent_visits:
         when = dt_util.as_local(dt_util.utc_from_timestamp(event.timestamp))
         if when.date() != today:
             continue

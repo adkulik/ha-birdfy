@@ -110,11 +110,14 @@ def _normalize(name: str) -> str:
 
 
 def _keys(name: str) -> list[str]:
-    key = _normalize(name)
-    keys = [key]
-    for prefix in _PREFIXES:
-        if key.startswith(prefix):
-            keys.append(key[len(prefix):])
+    # Birdfy gives some birds two names: "Eurasian Blackbird/Common Blackbird".
+    whole = _normalize(name)
+    parts = [part.strip() for part in whole.split("/") if part.strip()] if "/" in whole else []
+    keys = [whole, *parts]
+    for key in parts or [whole]:
+        for prefix in _PREFIXES:
+            if key.startswith(prefix):
+                keys.append(key[len(prefix):])
     return keys
 
 

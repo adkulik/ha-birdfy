@@ -19,6 +19,11 @@ MAX_SCAN_INTERVAL: Final = 900
 
 # How many recent events are requested on each poll.
 EVENT_FETCH_LIMIT: Final = 100
+# Visits kept when motion events fill the list above.
+OLDER_VISITS_WANTED: Final = 100
+OLDER_VISITS_KEPT: Final = timedelta(days=30)  # Birdfy deletes the clips after about this long
+OLDER_VISITS_ENOUGH: Final = 10  # look further back after a start if there are fewer visits
+OLDER_VISITS_PAGES: Final = 10  # of 100 events
 
 EVENT_TYPE_VISIT: Final = "bird_visit"
 EVENT_TYPE_ANIMAL: Final = "animal_visit"

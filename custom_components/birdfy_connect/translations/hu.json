@@ -120,6 +120,9 @@
     "image": {
       "last_visit_photo": {
         "name": "Utolsó látogatás fotója"
+      },
+      "last_visit_photo_outside": {
+        "name": "Utolsó látogatás fotója (külső kamera)"
       }
     },
     "camera": {

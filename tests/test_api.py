@@ -1,5 +1,6 @@
 """API client tests against a fake Birdfy server."""
 from aiohttp import web
+import json
 import aiohttp
 import pytest
 
@@ -769,3 +770,80 @@ def test_nest_models():
         nest = BirdfyDevice(serial="S", name="Nest", raw={"productCode": code})
         assert nest.is_nest and nest.is_dual_lens
     assert not BirdfyDevice(serial="S", name="Feeder", raw={"productCode": "N11"}).is_nest
+
+
+class _Stories:
+    """Two stories of a nest box: 120 recordings now, 3 from last year."""
+
+    def __init__(self):
+        from custom_components.birdfy_connect.api import BirdfyApi
+
+        self.calls = []
+        self.api = BirdfyApi(None, "a@b.hu", "h", "u")
+        self.api._get = self._get
+        moments = {"2": [1_700_000_000_000 - i * 1000 for i in range(120)], "1": [1_600_000_000_000 - i * 1000 for i in range(3)]}
+        self.moments = {k: [{"eventTime": t, "objects": [{"desc": "Great Tit"}], "eventFileList": []} for t in v]
+                        for k, v in moments.items()}
+
+    async def _get(self, url, params=None):
+        path = url.split("/story/")[1]
+        self.calls.append(path)
+        if path == "detail":
+            return {"storyId": 2, "storyStartTime": 1_690_000_000_000}
+        if path == "history/list":
+            return {"stories": [{"storyId": 1, "storyStartTime": 1_590_000_000_000}]}
+        rows, start = self.moments[params["storyId"]], int(params.get("startKey", 0))
+        following = start + params["limit"]
+        return {"moments": rows[start:following], "startKey": following if following < len(rows) else None}
+
+
+async def test_story_pages_go_through_every_story():
+    nest = _Stories()
+    seen, cursor, rounds = [], None, 0
+    while True:
+        events, cursor = await nest.api.async_get_story_page("N", cursor=cursor)
+        json.dumps(cursor)  # stored with the history
+        seen += [event.alarm_id for event in events]
+        rounds += 1
+        if not cursor:
+            break
+    assert len(seen) == len(set(seen)) == 123 and rounds == 4
+    assert nest.calls.count("detail") == 1
+    # An earlier moment is found by its time, also in the older story.
+    events, _ = await nest.api.async_get_story_page("N", start_ms=1_599_999_999_000, end_ms=1_599_999_999_500)
+    assert events[0].alarm_id == "1599999999000"
+    assert await nest.api.async_get_story_page("N", end_ms=1) == ([], None)
+
+
+async def test_nest_import_reads_the_stories(hass):
+    from custom_components.birdfy_connect.history import VisitHistory
+
+    nest = _Stories()
+    latest = (await nest.api.async_get_story_page("N"))[0]
+    # As 0.19.1 left it: "import everything" done, but only the latest recordings.
+    history = VisitHistory(hass, "x", -1)
+    now = 1_700_000_000
+    history._data["cameras"]["N"] = {
+        "recording_since": "2023-11-14T22:12:00+00:00", "last_sync": "2023-11-14T22:13:00+00:00", "days": -1,
+        "events": {e.alarm_id: {"timestamp": e.timestamp, "species": e.species} for e in latest}}
+    assert history.total("N") == 50 and now
+    for _ in range(4):
+        await history.async_update(nest.api, "N", latest, True)
+    assert history.total("N") == 123
+    assert history.corrections("N")[0]["amount"] > 0  # long-term statistics are put right too
+    calls = len(nest.calls)
+    await history.async_update(nest.api, "N", latest, True)
+    assert len(nest.calls) == calls  # once
+
+
+def test_two_names_for_one_bird():
+    from custom_components.birdfy_connect import species
+
+    species.load_language("de")
+    species.load_art()
+    for name, german in (("Eurasian Blackbird/Common Blackbird", "Amsel"), ("Western Jackdaw/Eurasian Jackdaw", "Dohle"),
+                         ("Eurasian Blackbird/Common Blackbird (male)", "Amsel (Männchen)")):
+        assert species.translate(name, "de") == german
+        assert species.art_name(name.split(" (")[0])
+    assert species.translate("Eurasian Blackbird/Common Blackbird", "hu") == "Fekete rigó"
+    assert species.same_species("Eurasian Blackbird/Common Blackbird", "Common Blackbird")

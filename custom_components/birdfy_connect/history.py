@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 import logging
 import math
@@ -24,7 +25,7 @@ _MAX_STALLS = 3
 _CATCH_UP_INTERVAL = timedelta(hours=6)
 
 
-_PLACEHOLDERS = {"", "bird", "unknown", "unknown bird", "none"}
+_PLACEHOLDERS = {"", "bird", "unknown", "unknown bird", "none", "nest"}
 
 
 def _species_labels(labels: list[str]) -> list[str]:
@@ -181,22 +182,39 @@ class VisitHistory:
         self._catch_up_requested.update(self._data["cameras"])
         self._retry_after.clear()
 
-    async def async_update(self, api: BirdfyApi, serial: str, events: list[BirdfyEvent]) -> None:
+    async def async_update(
+        self, api: BirdfyApi, serial: str, events: list[BirdfyEvent], stories: bool = False
+    ) -> None:
         """Record live events and process a bounded number of history pages.
+
+        A nest box (stories) is read from its Stories instead of the event list.
 
         Only a sign-in failure propagates: history must never stop the normal poll.
         """
         try:
-            await self._async_update(api, serial, events)
+            await self._async_update(api, serial, events, stories)
         except BirdfyAuthError:
             raise
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Could not update the visit history of %s", serial)
             self._retry_after[serial] = dt_util.utcnow() + timedelta(minutes=5)
 
-    async def _async_update(self, api: BirdfyApi, serial: str, events: list[BirdfyEvent]) -> None:
+    async def _async_update(
+        self, api: BirdfyApi, serial: str, events: list[BirdfyEvent], stories: bool
+    ) -> None:
         now = dt_util.utcnow()
+        get_page: Callable[..., Awaitable[tuple[list[BirdfyEvent], Any]]] = (
+            api.async_get_story_page if stories else api.async_get_event_page
+        )
+        if stories and not (known := self._data["cameras"].get(serial, {})).get("stories"):
+            # Up to 0.19.1 the import found nothing for a nest box: do it again, once.
+            if known and self.days and known.get("days") == self.days:
+                known["days"] = 0
+                known.pop("pending", None)
         camera = self._camera(serial, now)
+        if stories and not camera.get("stories"):
+            camera["stories"] = True
+            self._dirty = True
         start = dt_util.parse_datetime(camera["recording_since"]).timestamp()
         for event in events:
             if event.timestamp >= start or event.alarm_id in camera["events"]:
@@ -222,7 +240,7 @@ class VisitHistory:
             if not pending:
                 break
             try:
-                page, cursor = await api.async_get_event_page(
+                page, cursor = await get_page(
                     serial, limit=_PAGE_SIZE, cursor=pending.get("cursor"),
                     start_ms=pending.get("start_ms"), end_ms=pending.get("page_end_ms", pending["end_ms"]),
                 )

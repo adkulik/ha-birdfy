@@ -7,6 +7,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
+from .api import BirdfyEvent
 from .coordinator import BirdfyConfigEntry
 from .entity import BirdfyEntity
 from .event import visit_attributes
@@ -18,24 +19,32 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities(
-        BirdfyLastVisitPhoto(hass, coordinator, serial) for serial in coordinator.states
-    )
+    entities = []
+    for serial, state in coordinator.states.items():
+        entities.append(BirdfyLastVisitPhoto(hass, coordinator, serial))
+        if state.device.is_nest:
+            entities.append(BirdfyOutsidePhoto(hass, coordinator, serial))
+    async_add_entities(entities)
 
 
 class BirdfyLastVisitPhoto(BirdfyEntity, ImageEntity):
     """The photo is downloaded once per visit and served from memory."""
 
     _attr_content_type = "image/jpeg"
+    _key = "last_visit_photo"
 
     def __init__(self, hass: HomeAssistant, coordinator, serial: str) -> None:
-        BirdfyEntity.__init__(self, coordinator, serial, "last_visit_photo")
+        BirdfyEntity.__init__(self, coordinator, serial, self._key)
         ImageEntity.__init__(self, hass)
         self._shown: str | None = None
         self._sync()
 
+    @property
+    def _photo_event(self) -> BirdfyEvent | None:
+        return self.state_data.photo_event
+
     def _sync(self) -> None:
-        event = self.state_data.photo_event
+        event = self._photo_event
         if event is None or event.alarm_id == self._shown:
             return
         self._shown = event.alarm_id
@@ -49,3 +58,16 @@ class BirdfyLastVisitPhoto(BirdfyEntity, ImageEntity):
 
     async def async_image(self) -> bytes | None:
         return self.state_data.photo
+
+
+class BirdfyOutsidePhoto(BirdfyLastVisitPhoto):
+    """The same visit from the outside camera of a nest box."""
+
+    _key = "last_visit_photo_outside"
+
+    @property
+    def _photo_event(self) -> BirdfyEvent | None:
+        return self.state_data.outside_photo_event
+
+    async def async_image(self) -> bytes | None:
+        return self.state_data.outside_photo

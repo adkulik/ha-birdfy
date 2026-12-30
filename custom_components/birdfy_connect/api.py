@@ -60,7 +60,7 @@ AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
 
 # Product codes (device list "productCode") by number of lenses. Unknown codes
 # get the second-lens live view too, but disabled by default.
-DUAL_LENS_PRODUCTS = frozenset({"N11", "N01", "O05"})  # Birdfy Feeder 2 Pro, Nest, Nest Duo
+DUAL_LENS_PRODUCTS = frozenset({"N11", "O22", "N01", "O05"})  # Birdfy Feeder 2 Pro (both), Nest, Nest Duo
 SINGLE_LENS_PRODUCTS = frozenset({"O32", "O01"})  # Birdfy Feeder (original), Bamboo Mini
 # Nest boxes record "Stories" (a nesting season) instead of bird visits.
 NEST_PRODUCTS = frozenset({"N01", "O05"})  # Birdfy Nest, Nest Duo
@@ -539,6 +539,7 @@ def _story_photos(files: list[str]) -> list[str]:
 
 # Labels Birdfy uses for a bird whose species it could not identify.
 GENERIC_LABELS: frozenset[str] = frozenset({"bird", "unknown bird", "unknown"})
+NEST_LABEL = "nest"  # a nest box recording without a recognised bird; not a species
 
 
 def _shape(value: Any, depth: int = 0) -> Any:
@@ -790,12 +791,13 @@ class BirdfyEvent:
     @classmethod
     def from_story(cls, moment: BirdfyStoryMoment) -> BirdfyEvent:
         """A nest box recording as a visit, so that it works like a feeder's."""
-        named = [n for n in moment.labels if n.casefold() not in GENERIC_LABELS]
+        labels = [n for n in moment.labels if n.strip().casefold() != NEST_LABEL]
+        named = [n for n in labels if n.casefold() not in GENERIC_LABELS]
         return cls(
             alarm_id=moment.moment_id,
             timestamp=moment.timestamp,
             ai_status="auto_success",
-            species=named or list(moment.labels),
+            species=named or labels,
             bird_count=1,
             confidence=None,
             candidates=[],
@@ -1167,11 +1169,17 @@ class BirdfyApi:
         The temporary download link is used once and never stored or logged.
         """
         url = await self.async_get_event_picture_url(serial, event)
-        if not url:
-            return None
-        urls = [url]
+        return await self._async_download_photo(url) if url else None
+
+    async def async_get_outside_picture(self, event: BirdfyEvent) -> bytes | None:
+        """Download the photo of a nest box's outside camera, if the recording has one."""
+        outside = [url for url in event.story_files or [] if stream_number(url) == 1]
+        photos = _story_photos(outside)
+        return await self._async_download_photo(photos[0]) if photos else None
+
+    async def _async_download_photo(self, url: str) -> bytes | None:
         try:
-            async with self._session.get(urls[0], timeout=REQUEST_TIMEOUT) as resp:
+            async with self._session.get(url, timeout=REQUEST_TIMEOUT) as resp:
                 if resp.status != 200:
                     _LOGGER.debug("Photo download failed: HTTP %s", resp.status)
                     return None
@@ -1288,6 +1296,51 @@ class BirdfyApi:
         moments = [m for m in map(BirdfyStoryMoment.from_api, data.get("moments") or []) if m]
         moments.sort(key=lambda moment: moment.timestamp, reverse=True)
         return [BirdfyEvent.from_story(moment) for moment in moments]
+
+    async def async_get_story_page(
+        self, serial: str, *, limit: int = 100, cursor: Any = None,
+        start_ms: int | None = None, end_ms: int | None = None,
+    ) -> tuple[list[BirdfyEvent], Any]:
+        """Like async_get_event_page, for a nest box: through all its stories, newest first.
+
+        The cursor holds the stories still to be read. A nest box without a
+        story uses the normal event list, as in the regular update.
+        """
+        if cursor is not None and not (isinstance(cursor, dict) and "stories" in cursor):
+            return await self.async_get_event_page(
+                serial, limit=limit, cursor=cursor, start_ms=start_ms, end_ms=end_ms)
+        if cursor is None:
+            stories = [story.story_id for story in await self.async_get_stories(serial)]
+            if not stories:
+                return await self.async_get_event_page(serial, limit=limit, start_ms=start_ms, end_ms=end_ms)
+            key = None
+        else:
+            stories, key = list(cursor["stories"]), cursor.get("key")
+        for _ in range(STORY_MAX_PAGES):
+            if not stories:
+                break
+            params: dict[str, Any] = {"serialNumber": serial, "storyId": stories[0], "limit": STORY_PAGE_SIZE}
+            if key:
+                params["startKey"] = key
+            data = await self._async_story_get("moments/list", params)
+            following = data.get("startKey")
+            if isinstance(following, dict) and following:
+                following = json.dumps(following, separators=(",", ":"))
+            following = str(following) if following else None
+            if following and following != key:
+                key = following
+            else:
+                stories, key = stories[1:], None
+            moments = [m for m in map(BirdfyStoryMoment.from_api, data.get("moments") or []) if m]
+            events = [
+                BirdfyEvent.from_story(moment)
+                for moment in sorted(moments, key=lambda moment: moment.timestamp, reverse=True)
+                if end_ms is None or int(moment.timestamp * 1000) <= end_ms
+            ]
+            if events:
+                return events, {"stories": stories, "key": key} if stories else None
+        # Nothing (more) in this range, or too much newer than it: go on from there.
+        return [], None
 
     async def async_story_layout(self, serial: str) -> dict[str, Any]:
         """The layout of the Stories responses for diagnostics (never their values)."""

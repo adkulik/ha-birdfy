@@ -174,7 +174,9 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        """Still image: the photo of the latest bird visit."""
+        """Still image: the photo of the latest bird visit, of this camera if there is one."""
+        if self._sensor == 1 and self.state_data.outside_photo:
+            return self.state_data.outside_photo
         return self.state_data.photo
 
     async def async_handle_async_webrtc_offer(
