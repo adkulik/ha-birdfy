@@ -31,6 +31,7 @@ from yarl import URL
 
 _LOGGER = logging.getLogger(__name__)
 BIRD_LABEL_MASK = 32  # labelMask bit for a bird detection
+LOGIN_RETRY_SECONDS = 600  # between logins for a session Birdfy keeps calling expired
 ANIMAL_LABEL_MASK = 16  # labelMask bit for another animal
 
 UCID = "b3cf543b57"
@@ -59,10 +60,10 @@ AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
 
 # Product codes (device list "productCode") by number of lenses. Unknown codes
 # get the second-lens live view too, but disabled by default.
-DUAL_LENS_PRODUCTS = frozenset({"N11", "N01"})  # Birdfy Feeder 2 Pro, Birdfy Nest
+DUAL_LENS_PRODUCTS = frozenset({"N11", "N01", "O05"})  # Birdfy Feeder 2 Pro, Nest, Nest Duo
 SINGLE_LENS_PRODUCTS = frozenset({"O32", "O01"})  # Birdfy Feeder (original), Bamboo Mini
 # Nest boxes record "Stories" (a nesting season) instead of bird visits.
-NEST_PRODUCTS = frozenset({"N01"})  # Birdfy Nest
+NEST_PRODUCTS = frozenset({"N01", "O05"})  # Birdfy Nest, Nest Duo
 # Product codes whose status and live view run on the VicoHome (Addx) cloud
 # instead of AWS IoT and the Birdfy relay/Agora. Other models are detected by
 # the device's "onAddx" flag (e.g. the Birdfy Feeder L14).
@@ -133,6 +134,12 @@ def _reason(data: Any) -> str:
     text = re.sub(r"(?<=%2F)\w+(?=%2F)", "<id>", text)
     text = re.sub(r"\d{6,}", "<id>", text)
     return f": {' '.join(text.split())[:240]}"
+
+
+def _session_expired(data: Any) -> bool:
+    """Whether an error response says that the login token has expired."""
+    text = (data.get("msg") or data.get("message")) if isinstance(data, dict) else None
+    return isinstance(text, str) and "TOKEN_EXPIRE" in text.upper()
 
 
 def _swap_domain(url: str, source: str = PRIMARY_DOMAIN, target: str = FALLBACK_DOMAIN) -> str:
@@ -890,6 +897,7 @@ class BirdfyApi:
         self._region = DEFAULT_REGION
         self._local_endpoint = DEFAULT_LOCAL_ENDPOINT
         self._unreachable_hosts: set[str] = set()  # already warned about
+        self._login_retry_at = 0.0  # monotonic; no new login for an expired session before this
         self._sts: dict[tuple[str, int], tuple[dict[str, str], float]] = {}
         self._sts_types: dict[str, int] = {}  # the kind of keys that works, per camera
         self._local_keys: dict[str, str] = {}
@@ -1039,6 +1047,17 @@ class BirdfyApi:
                 continue
             if status == 401:
                 raise BirdfyAuthError(f"Request rejected (HTTP {status})")
+            if status == 403 and _session_expired(data):
+                # Birdfy sometimes answers this instead of a 401. If a new login
+                # doesn't help, the trouble is Birdfy's: not a wrong password, and
+                # no reason to log in again with every update.
+                now = time.monotonic()
+                if not relogged and now >= self._login_retry_at:
+                    _LOGGER.debug("Birdfy session expired (HTTP 403), logging in again")
+                    relogged = True
+                    self._token = None
+                    self._login_retry_at = now + LOGIN_RETRY_SECONDS
+                    continue
             if status >= 400:
                 raise BirdfyError(
                     f"HTTP {status} from Birdfy API{_reason(data)}",
