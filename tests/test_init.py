@@ -53,7 +53,7 @@ def api_patch(events):
         patch(f"{p}.async_get_events", AsyncMock(side_effect=lambda *a, **k: list(events))),
         patch(f"{p}.async_get_event_page", AsyncMock(return_value=([], None))),
         patch(f"{p}.async_get_event_picture", AsyncMock(side_effect=lambda sn, e: f"JPEG-{e.alarm_id}".encode())),
-        patch(f"{p}.async_get_outside_picture", AsyncMock(side_effect=lambda e: f"OUT-{e.alarm_id}".encode())),
+        patch(f"{p}.async_get_second_picture", AsyncMock(side_effect=lambda sn, e: f"OUT-{e.alarm_id}".encode())),
     ]
 
 
@@ -1273,6 +1273,45 @@ async def test_visits_pushed_out_by_motion_events_are_kept(hass, cursors):
         assert state.new_visits == []
         assert [v.alarm_id for v in state.recent_visits] == ["new", *(f"v{i}" for i in range(7))]
         assert state.last_visit.alarm_id == "new" and pages == searched
+    finally:
+        for x in patches:
+            x.stop()
+
+
+async def test_close_up_photo_of_a_dual_lens_feeder(hass):
+    from custom_components.birdfy_connect.api import BirdfyError
+
+    dual = BirdfyDevice(serial="DUAL", name="Pro", raw={"productCode": "O22"})
+    single = BirdfyDevice(serial="ONE", name="One", raw={"productCode": "O32"})
+    events = [ev("a", "Great Tit", 100)]
+    second = AsyncMock(side_effect=lambda sn, e: f"CLOSE-{sn}-{e.alarm_id}".encode())
+    p = "custom_components.birdfy_connect.api.BirdfyApi"
+    patches = api_patch(events) + [
+        patch(f"{p}.async_get_devices", AsyncMock(return_value=[dual, single])),
+        patch(f"{p}.async_get_second_picture", second)]
+    for x in patches:
+        x.start()
+    try:
+        entry = MockConfigEntry(domain=DOMAIN, unique_id="42", data={
+            CONF_EMAIL: "a@b.hu", CONF_PASSWORD_HASH: "h", CONF_UDID: "u"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        images = hass.data["entity_components"]["image"]
+        close = images.get_entity("image.pro_last_visit_photo_close_up")
+        assert await close.async_image() == b"CLOSE-DUAL-a"
+        assert await images.get_entity("image.pro_last_visit_photo").async_image() == b"JPEG-a"
+        assert hass.states.get("image.one_last_visit_photo_close_up") is None
+        assert hass.states.get("image.pro_last_visit_photo_outside") is None
+        assert {call.args[0] for call in second.call_args_list} == {"DUAL"}
+
+        # A failure leaves the main photo alone and keeps the previous close-up.
+        second.side_effect = BirdfyError("no")
+        events.insert(0, ev("b", "Great Tit", 10))
+        await entry.runtime_data.async_refresh()
+        state = entry.runtime_data.states["DUAL"]
+        assert (state.photo_event.alarm_id, state.second_photo_event.alarm_id) == ("b", "a")
+        assert entry.runtime_data.last_update_success
     finally:
         for x in patches:
             x.stop()

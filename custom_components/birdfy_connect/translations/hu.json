@@ -123,6 +123,9 @@
       },
       "last_visit_photo_outside": {
         "name": "Utolsó látogatás fotója (külső kamera)"
+      },
+      "last_visit_photo_close_up": {
+        "name": "Utolsó látogatás fotója (közeli)"
       }
     },
     "camera": {

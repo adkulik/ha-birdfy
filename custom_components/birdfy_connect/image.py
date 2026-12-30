@@ -24,6 +24,8 @@ async def async_setup_entry(
         entities.append(BirdfyLastVisitPhoto(hass, coordinator, serial))
         if state.device.is_nest:
             entities.append(BirdfyOutsidePhoto(hass, coordinator, serial))
+        elif state.device.is_dual_lens:
+            entities.append(BirdfyCloseUpPhoto(hass, coordinator, serial))
     async_add_entities(entities)
 
 
@@ -60,14 +62,24 @@ class BirdfyLastVisitPhoto(BirdfyEntity, ImageEntity):
         return self.state_data.photo
 
 
-class BirdfyOutsidePhoto(BirdfyLastVisitPhoto):
-    """The same visit from the outside camera of a nest box."""
-
-    _key = "last_visit_photo_outside"
+class BirdfySecondPhoto(BirdfyLastVisitPhoto):
+    """The same visit from the second lens."""
 
     @property
     def _photo_event(self) -> BirdfyEvent | None:
-        return self.state_data.outside_photo_event
+        return self.state_data.second_photo_event
 
     async def async_image(self) -> bytes | None:
-        return self.state_data.outside_photo
+        return self.state_data.second_photo
+
+
+class BirdfyOutsidePhoto(BirdfySecondPhoto):
+    """The outside camera of a nest box."""
+
+    _key = "last_visit_photo_outside"
+
+
+class BirdfyCloseUpPhoto(BirdfySecondPhoto):
+    """The close-up lens of a dual-lens feeder."""
+
+    _key = "last_visit_photo_close_up"

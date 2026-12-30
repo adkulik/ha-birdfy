@@ -847,3 +847,25 @@ def test_two_names_for_one_bird():
         assert species.art_name(name.split(" (")[0])
     assert species.translate("Eurasian Blackbird/Common Blackbird", "hu") == "Fekete rigó"
     assert species.same_species("Eurasian Blackbird/Common Blackbird", "Common Blackbird")
+
+
+async def test_photo_of_the_second_lens():
+    from custom_components.birdfy_connect.api import BirdfyApi, BirdfyEvent, stream_number
+
+    api = BirdfyApi(None, "a@b.hu", "h", "u")
+    wide, close = "https://x/nvc_1_2_2304_1296_0.jpeg?s=1", "https://x/nvc_1_2_1536_1536_1.jpeg?s=1"
+    assert (stream_number(wide), stream_number(close), stream_number("https://x/a.jpeg")) == (0, 1, 99)
+    links = [wide, close]
+
+    async def request(method, url, **kwargs):
+        return {"eventList": [{"alarmId": "a", "picList": links}]}
+
+    async def download(url):
+        return url.encode()
+
+    api._request, api._async_download_photo = request, download
+    event = BirdfyEvent.from_api({"alarmId": "a", "alertTime": 1700000000000, "pic": "b:nvc_1_2_2304_1296_0.jpeg"})
+    assert await api.async_get_event_picture("S", event) == wide.encode()
+    assert await api.async_get_second_picture("S", event) == close.encode()
+    links.remove(close)
+    assert await api.async_get_second_picture("S", event) is None

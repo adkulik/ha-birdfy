@@ -123,6 +123,9 @@
       },
       "last_visit_photo_outside": {
         "name": "Last visit photo (outside)"
+      },
+      "last_visit_photo_close_up": {
+        "name": "Last visit photo (close-up)"
       }
     },
     "camera": {
