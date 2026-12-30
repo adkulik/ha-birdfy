@@ -646,12 +646,17 @@ class BirdfyVisitsCardEditor extends BirdfyCardEditor {
   }
 }
 
-if (!customElements.get("birdfy-live-card-editor")) {
-  customElements.define("birdfy-live-card-editor", BirdfyLiveCardEditor);
+// Register a custom element, and once more when Home Assistant has started. Before
+// 2026.11 it can load this file before its app, which then swaps the element
+// registry for its own: cards registered until then "don't exist" (#79).
+function defineElement(tag, elementClass) {
+  const define = () => customElements.get(tag) || customElements.define(tag, elementClass);
+  define();
+  customElements.whenDefined("home-assistant").then(define);
 }
-if (!customElements.get("birdfy-visits-card-editor")) {
-  customElements.define("birdfy-visits-card-editor", BirdfyVisitsCardEditor);
-}
+
+defineElement("birdfy-live-card-editor", BirdfyLiveCardEditor);
+defineElement("birdfy-visits-card-editor", BirdfyVisitsCardEditor);
 
 class BirdfyLiveCard extends HTMLElement {
   setConfig(config) {
@@ -1006,7 +1011,7 @@ class BirdfyLiveCard extends HTMLElement {
 }
 
 if (!customElements.get("birdfy-live-card")) {
-  customElements.define("birdfy-live-card", BirdfyLiveCard);
+  defineElement("birdfy-live-card", BirdfyLiveCard);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: "birdfy-live-card",
@@ -1213,7 +1218,7 @@ class BirdfyVisitsCard extends HTMLElement {
 }
 
 if (!customElements.get("birdfy-visits-card")) {
-  customElements.define("birdfy-visits-card", BirdfyVisitsCard);
+  defineElement("birdfy-visits-card", BirdfyVisitsCard);
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: "birdfy-visits-card",

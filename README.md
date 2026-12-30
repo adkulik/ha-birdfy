@@ -496,6 +496,10 @@ actions:
 
 ## Troubleshooting
 
+If a card says "Custom element doesn't exist" right after installing or updating,
+restart Home Assistant, then reload the page with Ctrl+F5 (Cmd+Shift+R on a Mac).
+In the app: **Settings → Companion app → Debugging → Reset frontend cache**.
+
 If something does not work on your model, enable debug logging for
 `custom_components.birdfy_connect`, and download the diagnostics from the integration page.
 Open an issue with both (they contain no passwords or tokens).
